@@ -28,7 +28,8 @@ type IconName =
   | "alert"
   | "eye"
   | "eyeOff"
-  | "megaphone";
+  | "megaphone"
+  | "bell";
 
 const paths: Record<IconName, ReactNode> = {
   home: <><path d="m3 10 9-7 9 7" /><path d="M5 9v11h14V9M9 20v-7h6v7" /></>,
@@ -58,7 +59,134 @@ const paths: Record<IconName, ReactNode> = {
   eye: <><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" /><circle cx="12" cy="12" r="2.5" /></>,
   eyeOff: <><path d="m3 3 18 18M10.6 6.2A10.7 10.7 0 0 1 12 6c6.5 0 10 6 10 6a16 16 0 0 1-3.1 3.6M6.2 6.3C3.5 8 2 12 2 12s3.5 6 10 6c1 0 2-.2 2.9-.5" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /></>,
   megaphone: <><path d="m3 11 18-5v12L3 13v-2z" /><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6" /></>,
+  bell: <><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.73 21a2 2 0 0 1-3.46 0" /></>,
 };
+
+type NotificationItem = {
+  notificacion_id: number;
+  numero_solicitud: string;
+  mensaje: string;
+  leida: boolean;
+  canal: string;
+  fecha: string;
+};
+
+function ToastBanner({ message, type = "success", onClose }: { message: string; type?: "success" | "warning" | "error"; onClose: () => void }) {
+  useEffect(() => {
+    const timer = setTimeout(onClose, 4500);
+    return () => clearTimeout(timer);
+  }, [message, onClose]);
+
+  return (
+    <div className={`toast-banner ${type}`} role="status">
+      <Icon name={type === "error" ? "alert" : type === "warning" ? "info" : "check"} size={17} />
+      <span>{message}</span>
+      <button aria-label="Cerrar notificación" onClick={onClose} type="button">×</button>
+    </div>
+  );
+}
+
+function NotificationBell({
+  usuarioId,
+  refreshKey = 0,
+  onUnreadCountChange,
+}: {
+  usuarioId?: number;
+  refreshKey?: number;
+  onUnreadCountChange?: (count: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<NotificationItem[]>([]);
+
+  const loadNotifications = () => {
+    if (!usuarioId) return;
+    fetch(`/api/db/notificaciones?usuario_id=${usuarioId}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.ok && Array.isArray(data.notificaciones)) {
+          setItems(data.notificaciones);
+          const unread = data.notificaciones.filter((n: NotificationItem) => !n.leida).length;
+          onUnreadCountChange?.(unread);
+        }
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadNotifications();
+  }, [usuarioId, refreshKey]);
+
+  const unreadCount = items.filter((n) => !n.leida).length;
+
+  const markRead = async (notificacionId?: number) => {
+    try {
+      await fetch("/api/db/notificaciones/leer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(notificacionId ? { notificacion_id: notificacionId } : { usuario_id: usuarioId }),
+      });
+      setItems((prev) =>
+        prev.map((n) => (!notificacionId || n.notificacion_id === notificacionId ? { ...n, leida: true } : n))
+      );
+      if (!notificacionId) {
+        onUnreadCountChange?.(0);
+      } else {
+        const nextUnread = items.filter((n) => !n.leida && n.notificacion_id !== notificacionId).length;
+        onUnreadCountChange?.(nextUnread);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  return (
+    <div className="notif-wrap">
+      <button
+        aria-label="Notificaciones"
+        className="notif-bell-btn"
+        onClick={() => {
+          setOpen((v) => !v);
+          loadNotifications();
+        }}
+        type="button"
+      >
+        <Icon name="bell" size={16} />
+        {unreadCount > 0 && <span className="notif-badge">{unreadCount}</span>}
+      </button>
+
+      {open && (
+        <div className="notif-dropdown" role="region" aria-label="Bandeja de notificaciones">
+          <div className="notif-header">
+            <strong>Notificaciones ({unreadCount} nuevas)</strong>
+            {unreadCount > 0 && (
+              <button onClick={() => markRead()} type="button">Marcar todas leídas</button>
+            )}
+          </div>
+          <div className="notif-list">
+            {items.length === 0 ? (
+              <div className="notif-empty">No tiene notificaciones por el momento.</div>
+            ) : (
+              items.map((n) => (
+                <button
+                  className={`notif-item ${n.leida ? "read" : "unread"}`}
+                  key={n.notificacion_id}
+                  onClick={() => !n.leida && markRead(n.notificacion_id)}
+                  type="button"
+                >
+                  <div className="notif-item-top">
+                    <span className="notif-code">{n.numero_solicitud}</span>
+                    <span className="notif-date">{n.fecha}</span>
+                  </div>
+                  <p>{n.mensaje}</p>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
@@ -673,7 +801,13 @@ function getStudentDegreeRequirements(student: StudentProfileData, degree: Degre
   ];
 }
 
-function TitleRequest({ student }: { student: StudentProfileData }) {
+function TitleRequest({
+  student,
+  onNotify,
+}: {
+  student: StudentProfileData;
+  onNotify?: (msg: string, type?: "success" | "warning" | "error") => void;
+}) {
   const defaultDeg: Degree = student.habilitado_ingenieria
     ? "ingenieria"
     : student.creditos_aprobados >= 148
@@ -758,6 +892,12 @@ function TitleRequest({ student }: { student: StudentProfileData }) {
       const data = await response.json();
       if (data.ok && data.numero_solicitud) {
         setRequestNumber(data.numero_solicitud);
+        onNotify?.(
+          honorChapter
+            ? `Solicitud ${data.numero_solicitud} enviada a Secretaría General (Exonerado por Capítulo de Honor).`
+            : `Solicitud ${data.numero_solicitud} registrada y enviada a Área Financiera para validar pago.`,
+          "success"
+        );
       }
     } catch {
       // Mantiene el número por defecto
@@ -1150,9 +1290,39 @@ type ServiceRequest = {
   modalidadGraduacion?: string;
   arancelRecibo?: string;
   arancelMonto?: string;
+  pagoEstado?: string;
+  pagoObservaciones?: string;
+  pagoMonto?: number;
+  capituloHonor?: boolean;
+  paz_salvo_ok?: boolean;
+  ingles_ok?: boolean;
+  social_ok?: boolean;
+  plan_ok?: boolean;
   docCedula?: string;
   docComprobante?: string;
   observaciones?: string;
+};
+
+type AdminUserRow = {
+  usuario_id: number;
+  cedula: string;
+  nombre: string;
+  correo: string;
+  rol: "Estudiante" | "Revisor" | "Finanzas" | "Administrador";
+  area_cargo: string;
+  activo: boolean;
+  fecha_creacion: string;
+};
+
+type AuditLogRow = {
+  historial_id: number;
+  numero_solicitud: string;
+  usuario: string;
+  rol: string;
+  estado_anterior: string;
+  estado_nuevo: string;
+  comentario: string;
+  fecha: string;
 };
 
 const fallbackServiceRequests: ServiceRequest[] = [
@@ -1180,6 +1350,12 @@ const fallbackServiceRequests: ServiceRequest[] = [
     modalidadGraduacion: "Culminación de plan técnico (Salida intermedia)",
     arancelRecibo: "BNC-2026-04821",
     arancelMonto: "B/. 73.00 (Diploma B/. 63.00 + Historial B/. 10.00)",
+    pagoEstado: "Confirmado",
+    pagoMonto: 73,
+    paz_salvo_ok: true,
+    ingles_ok: true,
+    social_ok: true,
+    plan_ok: true,
     docCedula: "cedula_3-749-2120.pdf",
     docComprobante: "recibo_arancel_secretaria.pdf",
     observaciones: "Expediente verificado conforme al plan de estudio. Orden de retiro de diploma emitida.",
@@ -1200,7 +1376,7 @@ const fallbackServiceRequests: ServiceRequest[] = [
     correoSecundario: "mariagonzalez@gmail.com",
     direccion: "San Francisco, ciudad de Panamá",
     fecha: "28/09/2026",
-    indice: "2.45",
+    indice: "2.68",
     creditos: "148 / 148 créditos (IV año culminado)",
     horasSocial: "85 horas completadas (60 h Servicio Social + 25 h Voluntariado)",
     inglesCel: "Certificado CEL UTP aprobado",
@@ -1208,9 +1384,15 @@ const fallbackServiceRequests: ServiceRequest[] = [
     modalidadGraduacion: "Práctica Profesional",
     arancelRecibo: "BNC-2026-05190",
     arancelMonto: "B/. 73.00 (Diploma B/. 63.00 + Historial B/. 10.00)",
+    pagoEstado: "En verificacion",
+    pagoMonto: 73,
+    paz_salvo_ok: true,
+    ingles_ok: true,
+    social_ok: true,
+    plan_ok: true,
     docCedula: "cedula_8-921-1843.pdf",
     docComprobante: "comprobante_banconal_05190.pdf",
-    observaciones: "Pendiente validación final del acta de Práctica Profesional por Secretaría General.",
+    observaciones: "Pendiente validación de pago en Finanzas y revisión final en Secretaría General.",
   },
   {
     id: "ST-2026-00484",
@@ -1228,7 +1410,7 @@ const fallbackServiceRequests: ServiceRequest[] = [
     correoSecundario: "carlos.r@email.com",
     direccion: "David, provincia de Chiriquí",
     fecha: "29/09/2026",
-    indice: "2.31",
+    indice: "2.35",
     creditos: "178 / 178 créditos (V año culminado)",
     horasSocial: "90 horas completadas (60 h Servicio Social + 30 h Voluntariado)",
     inglesCel: "Certificado CEL UTP aprobado",
@@ -1236,6 +1418,12 @@ const fallbackServiceRequests: ServiceRequest[] = [
     modalidadGraduacion: "Trabajo de Graduación (Tesis)",
     arancelRecibo: "BNC-2026-05312",
     arancelMonto: "B/. 73.00 (Diploma B/. 63.00 + Historial B/. 10.00)",
+    pagoEstado: "Pendiente",
+    pagoMonto: 73,
+    paz_salvo_ok: true,
+    ingles_ok: true,
+    social_ok: true,
+    plan_ok: true,
     docCedula: "cedula_4-812-963.pdf",
     docComprobante: "recibo_caja_chiriqui.pdf",
     observaciones: "En revisión de documentos y firma de acta de sustentación de Tesis.",
@@ -1264,6 +1452,12 @@ const fallbackServiceRequests: ServiceRequest[] = [
     modalidadGraduacion: "Culminación de plan técnico",
     arancelRecibo: "BNC-2026-05401",
     arancelMonto: "B/. 73.00 (Diploma B/. 63.00 + Historial B/. 10.00)",
+    pagoEstado: "Rechazado",
+    pagoMonto: 73,
+    paz_salvo_ok: false,
+    ingles_ok: false,
+    social_ok: false,
+    plan_ok: false,
     docCedula: "cedula_6-715-1094.pdf",
     docComprobante: "recibo_arancel_05401.pdf",
     observaciones: "No cumple requisitos: faltan 17 créditos del bloque técnico y 20 horas de Servicio Social.",
@@ -1283,15 +1477,16 @@ function formatStatusLabel(estado: string) {
   return { text: "En espera", css: "en-espera" };
 }
 
-type ChecklistKeys =
-  | "planEstudios"
-  | "servicioSocial"
-  | "inglesCel"
-  | "pazYSalvo"
-  | "cedulaIdentidad"
-  | "arancelPago";
+function formatPaymentLabel(estadoPago?: string) {
+  if (estadoPago === "Confirmado") return { text: "Pago confirmado", css: "confirmado" };
+  if (estadoPago === "Rechazado") return { text: "Pago rechazado", css: "rechazado" };
+  if (estadoPago === "En verificacion") return { text: "En verificación", css: "en-espera" };
+  return { text: "Pendiente", css: "en-espera" };
+}
 
-const checklistLabels: { key: ChecklistKeys; label: string; area: string }[] = [
+type AcademicChecklistKeys = "planEstudios" | "servicioSocial" | "inglesCel" | "cedulaIdentidad";
+
+const academicChecklistLabels: { key: AcademicChecklistKeys; label: string; area: string }[] = [
   {
     key: "planEstudios",
     label: "100% de créditos del plan de estudio y opción de graduación aprobados",
@@ -1308,19 +1503,9 @@ const checklistLabels: { key: ChecklistKeys; label: string; area: string }[] = [
     area: "Centro de Lenguas",
   },
   {
-    key: "pazYSalvo",
-    label: "Paz y Salvo institucional verificado en sistema SIPAF (Biblioteca, Laboratorios y Finanzas)",
-    area: "Finanzas / SIPAF",
-  },
-  {
     key: "cedulaIdentidad",
     label: "Nombre para el diploma coincide exactamente con la copia de cédula adjunta",
     area: "Secretaría General",
-  },
-  {
-    key: "arancelPago",
-    label: "Comprobante de pago de aranceles validado (Diploma B/. 63.00 + Historial B/. 10.00)",
-    area: "Área Financiera",
   },
 ];
 
@@ -1335,6 +1520,8 @@ function enrichRequestDefaults(req: ServiceRequest): ServiceRequest {
     modalidadGraduacion: match?.modalidadGraduacion || "Práctica Profesional",
     arancelRecibo: match?.arancelRecibo || "BNC-2026-04821",
     arancelMonto: match?.arancelMonto || "B/. 73.00 (Diploma B/. 63.00 + Historial B/. 10.00)",
+    pagoEstado: match?.pagoEstado || "En verificacion",
+    pagoMonto: match?.pagoMonto ?? 73,
     docCedula: match?.docCedula || `cedula_${req.cedula}.pdf`,
     docComprobante: match?.docComprobante || `comprobante_pago_${req.id}.pdf`,
     ...match,
@@ -1342,28 +1529,21 @@ function enrichRequestDefaults(req: ServiceRequest): ServiceRequest {
   };
 }
 
-function StudentServicesPortal({
+function FinanzasPortal({
   reviewer,
-  onExit,
+  onLogout,
 }: {
   reviewer: ReviewerUser;
-  onExit: () => void;
+  onLogout: () => void;
 }) {
   const [requests, setRequests] = useState<ServiceRequest[]>(fallbackServiceRequests);
-  const [studentFilter, setStudentFilter] = useState("");
-  const [centerFilter, setCenterFilter] = useState("Todos");
-  const [statusFilter, setStatusFilter] = useState("Todos");
+  const [searchFilter, setSearchFilter] = useState("");
+  const [paymentFilter, setPaymentFilter] = useState("Todos");
   const [openRequest, setOpenRequest] = useState<ServiceRequest | null>(null);
-  const [checklist, setChecklist] = useState<Record<ChecklistKeys, boolean>>({
-    planEstudios: true,
-    servicioSocial: true,
-    inglesCel: true,
-    pazYSalvo: true,
-    cedulaIdentidad: true,
-    arancelPago: true,
-  });
-  const [reviewComment, setReviewComment] = useState("");
-  const [generatingRandom, setGeneratingRandom] = useState(false);
+  const [pazSalvoChecked, setPazSalvoChecked] = useState(true);
+  const [financeComment, setFinanceComment] = useState("");
+  const [toast, setToast] = useState<{ msg: string; type: "success" | "warning" | "error" } | null>(null);
+  const [notifRefresh, setNotifRefresh] = useState(0);
 
   const fetchRequests = () => {
     fetch("/api/db/solicitudes")
@@ -1380,35 +1560,376 @@ function StudentServicesPortal({
     fetchRequests();
   }, []);
 
-  const handleGenerateRandomRequest = async (escenario: string) => {
-    setGeneratingRandom(true);
+  const handleOpenPayment = (req: ServiceRequest) => {
+    const enriched = enrichRequestDefaults(req);
+    setPazSalvoChecked(enriched.paz_salvo_ok ?? true);
+    setFinanceComment(enriched.pagoObservaciones || "");
+    setOpenRequest(enriched);
+  };
+
+  const handleValidatePayment = async (estadoPago: "Confirmado" | "Rechazado") => {
+    if (!openRequest) return;
+    const defaultMsg =
+      estadoPago === "Confirmado"
+        ? "Pago de arancel (B/. 73.00) y Paz y Salvo SIPAF confirmados por Área Financiera."
+        : "Comprobante de pago inválido o saldo pendiente en SIPAF.";
+    const comentarioFinal = financeComment.trim() || defaultMsg;
+
     try {
-      const res = await fetch("/api/db/generar-aleatorio", {
+      await fetch("/api/db/validar-pago", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ escenario, crearSolicitud: true }),
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-role": reviewer.rol,
+        },
+        body: JSON.stringify({
+          id: openRequest.id,
+          estadoPago,
+          pazYSalvo: estadoPago === "Confirmado" ? pazSalvoChecked : false,
+          comentario: comentarioFinal,
+        }),
       });
-      const data = await res.json();
-      if (data?.ok) {
-        fetchRequests();
-      }
     } catch {
       // ignore
-    } finally {
-      setGeneratingRandom(false);
     }
+
+    const updated: ServiceRequest = {
+      ...openRequest,
+      pagoEstado: estadoPago,
+      pagoObservaciones: comentarioFinal,
+      paz_salvo_ok: estadoPago === "Confirmado" ? pazSalvoChecked : false,
+      pazYSalvo:
+        estadoPago === "Confirmado" && pazSalvoChecked
+          ? "Paz y Salvo verificado en SIPAF"
+          : "Pendiente Paz y Salvo en SIPAF",
+      estado: estadoPago === "Rechazado" ? "Requiere correccion" : openRequest.estado,
+    };
+    setRequests((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    setOpenRequest(null);
+    setNotifRefresh((n) => n + 1);
+    setToast({
+      msg:
+        estadoPago === "Confirmado"
+          ? `Pago de ${updated.nombre} ${updated.apellido} (${updated.id}) confirmado. Se notificó al estudiante y a Secretaría General.`
+          : `Comprobante de ${updated.nombre} ${updated.apellido} (${updated.id}) rechazado. Se notificó al estudiante.`,
+      type: estadoPago === "Confirmado" ? "success" : "warning",
+    });
   };
+
+  const visible = requests.filter((r) => {
+    const text = `${r.id} ${r.cedula} ${r.nombre} ${r.apellido} ${r.arancelRecibo || ""}`.toLowerCase();
+    const matchesText = text.includes(searchFilter.trim().toLowerCase());
+    const payLabel = formatPaymentLabel(r.pagoEstado).text;
+    const matchesPay = paymentFilter === "Todos" || payLabel === paymentFilter;
+    return matchesText && matchesPay;
+  });
+
+  const confirmedPayments = requests.filter((r) => r.pagoEstado === "Confirmado").length;
+  const pendingPayments = requests.filter((r) => r.pagoEstado !== "Confirmado" && r.pagoEstado !== "Rechazado").length;
+  const rejectedPayments = requests.filter((r) => r.pagoEstado === "Rechazado").length;
+
+  return (
+    <div className="app-shell service-shell">
+      <header className="topbar">
+        <div className="brand">
+          <img alt="" className="brand-mark" src={utpLogo} />
+          <span>Finanzas UTP</span>
+        </div>
+        <div className="top-actions">
+          <NotificationBell refreshKey={notifRefresh} usuarioId={reviewer.usuario_id || 6} />
+          <Icon name="calendar" />
+          <Icon name="clock" />
+          <Icon name="help" />
+          <button aria-label="Cerrar sesión" className="user-menu" onClick={onLogout} type="button">
+            <Icon name="user" /> ÁREA FINANCIERA ▾
+          </button>
+        </div>
+      </header>
+      {toast && <ToastBanner message={toast.msg} onClose={() => setToast(null)} type={toast.type} />}
+
+      <aside className="sidebar">
+        <div className="sidebar-profile">
+          <div className="small-avatar"><Icon name="card" size={32} /></div>
+          <div>
+            <strong>{reviewer.nombre}</strong>
+            <span className="online"><i /> {reviewer.area_cargo}</span>
+            <span className="period">Periodo: II-2026</span>
+          </div>
+        </div>
+        <nav aria-label="Menú de Finanzas">
+          <button className="nav-item active" type="button">
+            <Icon name="card" size={16} /><span>Verificación de pagos</span>
+          </button>
+          <button className="nav-item" onClick={onLogout} type="button">
+            <Icon name="logout" size={16} /><span>Salir</span>
+          </button>
+        </nav>
+      </aside>
+
+      <main>
+        <h1>Verificación de Aranceles y Paz y Salvo (SIPAF)</h1>
+        <div className="breadcrumb">
+          <Icon name="home" size={14} /><span>Inicio</span><i>/</i><span>Área Financiera</span><i>/</i><span>Verificación de pagos</span>
+        </div>
+
+        <div className="service-kpi-grid">
+          <div className="service-kpi-card">
+            <span>Total comprobantes</span>
+            <strong>{requests.length}</strong>
+            <small>Aranceles de diploma e historial</small>
+          </div>
+          <div className="service-kpi-card pending">
+            <span>Por verificar</span>
+            <strong>{pendingPayments}</strong>
+            <small>Pendientes de validación bancaria</small>
+          </div>
+          <div className="service-kpi-card confirmed">
+            <span>Pagos confirmados</span>
+            <strong>{confirmedPayments}</strong>
+            <small>Habilitados para Secretaría General</small>
+          </div>
+          <div className="service-kpi-card rejected">
+            <span>Pagos rechazados</span>
+            <strong>{rejectedPayments}</strong>
+            <small>Devueltos para corrección</small>
+          </div>
+        </div>
+
+        <section className="service-content">
+          <div className="service-section-heading">
+            <div>
+              <h2>Control de Pagos y Paz y Salvo Financiero</h2>
+              <p>Valide los comprobantes del Banco Nacional / Caja UTP y confirme el estado Paz y Salvo en SIPAF para habilitar el trámite en Secretaría General.</p>
+            </div>
+            <div className="service-heading-actions">
+              <span>{visible.length} registros</span>
+            </div>
+          </div>
+
+          <div className="service-filters">
+            <div className="filter-field">
+              <label htmlFor="fin-search">Estudiante, cédula o N.º de recibo</label>
+              <div className="filter-input">
+                <Icon name="search" />
+                <input
+                  id="fin-search"
+                  onChange={(e) => setSearchFilter(e.target.value)}
+                  placeholder="Buscar por nombre, cédula o recibo Banconal"
+                  type="search"
+                  value={searchFilter}
+                />
+              </div>
+            </div>
+            <div className="filter-field">
+              <label htmlFor="fin-status">Estado del pago</label>
+              <select id="fin-status" onChange={(e) => setPaymentFilter(e.target.value)} value={paymentFilter}>
+                <option>Todos</option>
+                <option>En verificación</option>
+                <option>Pendiente</option>
+                <option>Pago confirmado</option>
+                <option>Pago rechazado</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="requests-table-wrap">
+            <table className="requests-table">
+              <thead>
+                <tr>
+                  <th>N.º Solicitud</th>
+                  <th>Cédula</th>
+                  <th>Estudiante</th>
+                  <th>Recibo / Referencia</th>
+                  <th>Monto</th>
+                  <th>Paz y Salvo (SIPAF)</th>
+                  <th>Estado de Pago</th>
+                  <th>Fecha</th>
+                  <th>Acción</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((req) => {
+                  const enriched = enrichRequestDefaults(req);
+                  const paySt = formatPaymentLabel(enriched.pagoEstado);
+                  const esExonerado = enriched.arancelRecibo === "EXONERADO-HONOR" || enriched.capituloHonor;
+                  return (
+                    <tr
+                      className="clickable-row"
+                      key={enriched.id}
+                      onClick={() => handleOpenPayment(enriched)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleOpenPayment(enriched);
+                        }
+                      }}
+                      tabIndex={0}
+                      title="Haga clic en cualquier parte de la fila para verificar el pago"
+                    >
+                      <td><strong>{enriched.id}</strong></td>
+                      <td>{enriched.cedula}</td>
+                      <td>{enriched.nombre} {enriched.apellido}</td>
+                      <td><span className="receipt-code">{enriched.arancelRecibo}</span></td>
+                      <td>{esExonerado ? "Exonerado (Honor)" : `B/. ${Number(enriched.pagoMonto ?? 73).toFixed(2)}`}</td>
+                      <td>
+                        <span className={`req-status-pill ${enriched.paz_salvo_ok !== false ? "completo" : "pendiente"}`}>
+                          {enriched.paz_salvo_ok !== false ? "Al día" : "Con saldo"}
+                        </span>
+                      </td>
+                      <td><span className={`table-status ${paySt.css}`}>{paySt.text}</span></td>
+                      <td>{enriched.fecha}</td>
+                      <td>
+                        <button
+                          className="review-action-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenPayment(enriched);
+                          }}
+                          type="button"
+                        >
+                          Verificar pago
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {visible.length === 0 && (
+                  <tr><td className="empty-results" colSpan={9}>No se encontraron comprobantes con estos filtros.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+      <footer><Icon name="card" /> Área Financiera • Validación de aranceles SIPAF</footer>
+
+      {openRequest && (
+        <div className="modal-backdrop" role="presentation">
+          <section aria-labelledby="fin-modal-title" aria-modal="true" className="request-detail-modal" role="dialog">
+            <div className="detail-modal-heading">
+              <div>
+                <span>Verificación Financiera • {openRequest.id}</span>
+                <h2 id="fin-modal-title">{openRequest.nombre} {openRequest.apellido} ({openRequest.cedula})</h2>
+              </div>
+              <div className="detail-heading-right">
+                <span className={`table-status ${formatPaymentLabel(openRequest.pagoEstado).css}`}>
+                  {formatPaymentLabel(openRequest.pagoEstado).text}
+                </span>
+                <button aria-label="Cerrar" onClick={() => setOpenRequest(null)} type="button">×</button>
+              </div>
+            </div>
+
+            <div className="detail-modal-body">
+              <div className="detail-section-title">1. Detalle del arancel de Secretaría General</div>
+              <form className="detail-form">
+                <label>N.º de recibo / referencia<input readOnly value={openRequest.arancelRecibo} /></label>
+                <label>Desglose del monto<input readOnly value={openRequest.arancelMonto} /></label>
+                <label>Centro regional<input readOnly value={openRequest.centro} /></label>
+                <label>Título solicitado<input readOnly value={openRequest.titulo} /></label>
+              </form>
+
+              <div className="detail-section-title">2. Comprobante adjunto y verificación SIPAF</div>
+              <div className="documents-review-grid">
+                <div className="doc-review-card">
+                  <div className="doc-review-icon"><Icon name="card" size={20} /></div>
+                  <div className="doc-review-info">
+                    <strong>Comprobante Banconal / Caja UTP</strong>
+                    <span>Archivo: {openRequest.docComprobante}</span>
+                  </div>
+                  <span className={`req-status-pill ${openRequest.pagoEstado === "Confirmado" ? "completo" : openRequest.pagoEstado === "Rechazado" ? "pendiente" : "en-revision"}`}>
+                    {formatPaymentLabel(openRequest.pagoEstado).text}
+                  </span>
+                </div>
+                <div className="doc-review-card">
+                  <label className="inline-checkbox" style={{ width: "100%" }}>
+                    <input
+                      checked={pazSalvoChecked}
+                      onChange={(e) => setPazSalvoChecked(e.target.checked)}
+                      type="checkbox"
+                    />
+                    <span><b>Paz y Salvo verificado en SIPAF</b> (Sin deudas en Caja, Biblioteca ni Laboratorios)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="detail-section-title">3. Observaciones de Finanzas</div>
+              <div className="reviewer-notes-box">
+                <textarea
+                  onChange={(e) => setFinanceComment(e.target.value)}
+                  placeholder="Indique número de verificación bancaria o motivo de rechazo del comprobante..."
+                  rows={3}
+                  value={financeComment}
+                />
+              </div>
+            </div>
+
+            <div className="detail-modal-actions">
+              <button className="secondary-button" onClick={() => setOpenRequest(null)} type="button">Cerrar</button>
+              <button className="reject-button" onClick={() => handleValidatePayment("Rechazado")} type="button">
+                Rechazar comprobante
+              </button>
+              <button
+                className="validate-button"
+                disabled={!pazSalvoChecked}
+                onClick={() => handleValidatePayment("Confirmado")}
+                title={!pazSalvoChecked ? "Confirme el Paz y Salvo en SIPAF para aprobar el pago" : ""}
+                type="button"
+              >
+                <Icon name="check" /> Confirmar pago y Paz y Salvo
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SecretariaGeneralPortal({
+  reviewer,
+  onLogout,
+}: {
+  reviewer: ReviewerUser;
+  onLogout: () => void;
+}) {
+  const [requests, setRequests] = useState<ServiceRequest[]>(fallbackServiceRequests);
+  const [studentFilter, setStudentFilter] = useState("");
+  const [centerFilter, setCenterFilter] = useState("Todos");
+  const [statusFilter, setStatusFilter] = useState("Todos");
+  const [openRequest, setOpenRequest] = useState<ServiceRequest | null>(null);
+  const [checklist, setChecklist] = useState<Record<AcademicChecklistKeys, boolean>>({
+    planEstudios: true,
+    servicioSocial: true,
+    inglesCel: true,
+    cedulaIdentidad: true,
+  });
+  const [reviewComment, setReviewComment] = useState("");
+  const [toast, setToast] = useState<{ msg: string; type: "success" | "warning" | "error" } | null>(null);
+  const [notifRefresh, setNotifRefresh] = useState(0);
+
+  const fetchRequests = () => {
+    fetch("/api/db/solicitudes")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.ok && Array.isArray(data.solicitudes) && data.solicitudes.length > 0) {
+          setRequests(data.solicitudes.map(enrichRequestDefaults));
+        }
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    fetchRequests();
+  }, []);
 
   const handleOpenRequest = (request: ServiceRequest) => {
     const enriched = enrichRequestDefaults(request);
     const isRejected = formatStatusLabel(enriched.estado).css === "rechazado";
     setChecklist({
-      planEstudios: (enriched as any).plan_ok ?? !isRejected,
-      servicioSocial: (enriched as any).social_ok ?? !isRejected,
-      inglesCel: (enriched as any).ingles_ok ?? !isRejected,
-      pazYSalvo: (enriched as any).paz_salvo_ok ?? true,
+      planEstudios: enriched.plan_ok ?? !isRejected,
+      servicioSocial: enriched.social_ok ?? !isRejected,
+      inglesCel: enriched.ingles_ok ?? !isRejected,
       cedulaIdentidad: true,
-      arancelPago: true,
     });
     setReviewComment(enriched.observaciones || "");
     setOpenRequest(enriched);
@@ -1428,17 +1949,24 @@ function StudentServicesPortal({
   const pendingCount = requests.filter((r) => formatStatusLabel(r.estado).css === "en-espera").length;
   const rejectedCount = requests.filter((r) => formatStatusLabel(r.estado).css === "rechazado").length;
 
-  const updateRequestStatus = async (nuevoEstadoDb: "Aprobada" | "Rechazada" | "Requiere correccion", estadoUi: string, defaultMsg: string) => {
+  const updateRequestStatus = async (
+    nuevoEstadoDb: "Aprobada" | "Rechazada" | "Requiere correccion",
+    estadoUi: string,
+    defaultMsg: string
+  ) => {
     if (!openRequest) return;
     const comentarioFinal = reviewComment.trim() || defaultMsg;
     try {
       await fetch("/api/db/validar", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-role": reviewer.rol,
+        },
         body: JSON.stringify({
           id: openRequest.id,
           estado: nuevoEstadoDb,
-          comentario: `${comentarioFinal} (${reviewer.area_cargo})`,
+          comentario: `${comentarioFinal} (Secretaría General)`,
         }),
       });
     } catch {
@@ -1447,16 +1975,27 @@ function StudentServicesPortal({
     const updated: ServiceRequest = {
       ...openRequest,
       estado: estadoUi,
-      observaciones: `${comentarioFinal} (${reviewer.area_cargo})`,
+      observaciones: `${comentarioFinal} (Secretaría General)`,
     };
     setRequests((current) => current.map((request) => (request.id === updated.id ? updated : request)));
-    setOpenRequest(updated);
+    setOpenRequest(null);
+    setNotifRefresh((n) => n + 1);
+    setToast({
+      msg:
+        nuevoEstadoDb === "Aprobada"
+          ? `Orden de Retiro emitida para ${updated.nombre} ${updated.apellido} (${updated.id}). Se notificó al estudiante.`
+          : nuevoEstadoDb === "Requiere correccion"
+            ? `Solicitud ${updated.id} devuelta para corrección. Se notificó al estudiante.`
+            : `Solicitud ${updated.id} rechazada. Se notificó al estudiante.`,
+      type: nuevoEstadoDb === "Aprobada" ? "success" : nuevoEstadoDb === "Requiere correccion" ? "warning" : "error",
+    });
   };
 
-  const allChecked = Object.values(checklist).every(Boolean);
+  const allAcademicChecked = Object.values(checklist).every(Boolean);
+  const financeApproved = openRequest?.pagoEstado === "Confirmado" || Boolean(openRequest?.capituloHonor);
 
   const exportToExcel = () => {
-    const columns = ["N.º Solicitud", "Cédula", "Nombre", "Apellido", "Centro regional", "Título solicitado", "Estado", "Fecha"];
+    const columns = ["N.º Solicitud", "Cédula", "Nombre", "Apellido", "Centro regional", "Título solicitado", "Pago Finanzas", "Estado", "Fecha"];
     const rows = visibleRequests.map((request) => [
       request.id,
       request.cedula,
@@ -1464,6 +2003,7 @@ function StudentServicesPortal({
       request.apellido,
       request.centro,
       request.titulo,
+      formatPaymentLabel(request.pagoEstado).text,
       formatStatusLabel(request.estado).text,
       request.fecha,
     ]);
@@ -1472,7 +2012,7 @@ function StudentServicesPortal({
     const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }));
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "solicitudes-de-titulo.csv";
+    anchor.download = "revision-final-expedientes.csv";
     anchor.click();
     URL.revokeObjectURL(url);
   };
@@ -1485,15 +2025,16 @@ function StudentServicesPortal({
           <span>Servicios UTP</span>
         </div>
         <div className="top-actions">
+          <NotificationBell refreshKey={notifRefresh} usuarioId={reviewer.usuario_id || 5} />
           <Icon name="calendar" />
           <Icon name="clock" />
-          <Icon name="menu" />
           <Icon name="help" />
-          <button aria-label="Regresar a perfiles de usuario" className="user-menu" onClick={onExit} type="button">
-            <Icon name="user" /> {reviewer.area_cargo.toUpperCase()} ▾
+          <button aria-label="Cerrar sesión" className="user-menu" onClick={onLogout} type="button">
+            <Icon name="user" /> SECRETARÍA GENERAL ▾
           </button>
         </div>
       </header>
+      {toast && <ToastBanner message={toast.msg} onClose={() => setToast(null)} type={toast.type} />}
 
       <aside className="sidebar">
         <div className="sidebar-profile">
@@ -1504,20 +2045,20 @@ function StudentServicesPortal({
             <span className="period">Periodo: II-2026</span>
           </div>
         </div>
-        <nav aria-label="Menú de servicios estudiantiles">
+        <nav aria-label="Menú de Secretaría General">
           <button className="nav-item active" type="button">
-            <Icon name="document" size={16} /><span>Solicitudes</span>
+            <Icon name="document" size={16} /><span>Revisión de expedientes</span>
           </button>
-          <button className="nav-item" onClick={onExit} type="button">
+          <button className="nav-item" onClick={onLogout} type="button">
             <Icon name="logout" size={16} /><span>Salir</span>
           </button>
         </nav>
       </aside>
 
       <main>
-        <h1>Solicitudes de título</h1>
+        <h1>Revisión Final de Créditos y Emisión de Diplomas</h1>
         <div className="breadcrumb">
-          <Icon name="home" size={14} /><span>Inicio</span><i>/</i><span>Solicitudes</span><i>/</i><span>{reviewer.area_cargo}</span>
+          <Icon name="home" size={14} /><span>Inicio</span><i>/</i><span>Secretaría General</span><i>/</i><span>Revisión de expedientes</span>
         </div>
 
         <div className="service-kpi-grid">
@@ -1529,37 +2070,28 @@ function StudentServicesPortal({
           <div className="service-kpi-card pending">
             <span>Pendientes de revisión</span>
             <strong>{pendingCount}</strong>
-            <small>Por verificar requisitos o arancel</small>
+            <small>En verificación académica</small>
           </div>
           <div className="service-kpi-card confirmed">
-            <span>Confirmadas (Orden emitida)</span>
+            <span>Órdenes de Retiro emitidas</span>
             <strong>{confirmedCount}</strong>
-            <small>Cumplen el 100% de requisitos</small>
+            <small>Expedientes aprobados</small>
           </div>
           <div className="service-kpi-card rejected">
             <span>Rechazadas / Observadas</span>
             <strong>{rejectedCount}</strong>
-            <small>Con requisitos académicos pendientes</small>
+            <small>Con requisitos pendientes</small>
           </div>
         </div>
 
         <section className="service-content">
           <div className="service-section-heading">
             <div>
-              <h2>Bandeja de Revisión Final y Validación de Requisitos</h2>
-              <p>Verifique el cumplimiento del plan de estudios, Servicio Social, Inglés (CEL), Paz y Salvo y pago de aranceles.</p>
+              <h2>Bandeja de Revisión Final Académica</h2>
+              <p>Verifique el plan de estudios, Servicio Social, Inglés (CEL) y emita la Orden de Retiro una vez que Finanzas confirme el pago.</p>
             </div>
             <div className="service-heading-actions">
               <span>{visibleRequests.length} solicitudes</span>
-              <button
-                className="secondary-button"
-                disabled={generatingRandom}
-                onClick={() => handleGenerateRandomRequest("aleatorio")}
-                title="Genera un estudiante aleatorio con su solicitud para probar la revisión"
-                type="button"
-              >
-                + Generar solicitud de prueba
-              </button>
               <button className="excel-button" disabled={visibleRequests.length === 0} onClick={exportToExcel} type="button">
                 <Icon name="download" /> Exportar a Excel
               </button>
@@ -1596,6 +2128,7 @@ function StudentServicesPortal({
                 <option>Todos</option>
                 <option>Confirmado</option>
                 <option>En espera</option>
+                <option>Requiere corrección</option>
                 <option>Rechazado</option>
               </select>
             </div>
@@ -1610,7 +2143,7 @@ function StudentServicesPortal({
                   <th>Estudiante</th>
                   <th>Centro regional</th>
                   <th>Título solicitado</th>
-                  <th>Arancel (B/. 73.00)</th>
+                  <th>Pago (Finanzas)</th>
                   <th>Estado</th>
                   <th>Fecha</th>
                   <th>Acción</th>
@@ -1620,22 +2153,49 @@ function StudentServicesPortal({
                 {visibleRequests.map((request) => {
                   const enriched = enrichRequestDefaults(request);
                   const st = formatStatusLabel(enriched.estado);
+                  const paySt = formatPaymentLabel(enriched.pagoEstado);
                   return (
-                    <tr key={enriched.id}>
+                    <tr
+                      className="clickable-row"
+                      key={enriched.id}
+                      onClick={() => handleOpenRequest(enriched)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleOpenRequest(enriched);
+                        }
+                      }}
+                      tabIndex={0}
+                      title="Haga clic en cualquier parte de la fila para revisar el expediente"
+                    >
                       <td><strong>{enriched.id}</strong></td>
                       <td>
-                        <button className="request-link" onClick={() => handleOpenRequest(enriched)} type="button">
+                        <button
+                          className="request-link"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenRequest(enriched);
+                          }}
+                          type="button"
+                        >
                           {enriched.cedula}
                         </button>
                       </td>
                       <td>{enriched.nombre} {enriched.apellido}</td>
                       <td>{enriched.centro}</td>
                       <td>{enriched.titulo}</td>
-                      <td><span className="receipt-code">{enriched.arancelRecibo}</span></td>
+                      <td><span className={`table-status ${paySt.css}`}>{paySt.text}</span></td>
                       <td><span className={`table-status ${st.css}`}>{st.text}</span></td>
                       <td>{enriched.fecha}</td>
                       <td>
-                        <button className="review-action-btn" onClick={() => handleOpenRequest(enriched)} type="button">
+                        <button
+                          className="review-action-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenRequest(enriched);
+                          }}
+                          type="button"
+                        >
                           Revisar expediente
                         </button>
                       </td>
@@ -1650,7 +2210,7 @@ function StudentServicesPortal({
           </div>
         </section>
       </main>
-      <footer><Icon name="mail" /> Mensajes <b>1</b></footer>
+      <footer><Icon name="document" /> Secretaría General • Revisión Final de Créditos</footer>
 
       {openRequest && (
         <div className="modal-backdrop" role="presentation">
@@ -1675,37 +2235,31 @@ function StudentServicesPortal({
                 <label>Título solicitado<input readOnly value={openRequest.titulo} /></label>
                 <label>Facultad<input readOnly value={openRequest.facultad} /></label>
                 <label>Carrera<input readOnly value={openRequest.carrera} /></label>
-                <label>Centro regional / Sede<input readOnly value={openRequest.centro} /></label>
                 <label>Índice académico / Avance de créditos<input readOnly value={`Índice: ${openRequest.indice} — ${openRequest.creditos}`} /></label>
                 <label>Opción de trabajo de graduación<input readOnly value={openRequest.modalidadGraduacion} /></label>
                 <label>Servicio Social Universitario<input readOnly value={openRequest.horasSocial} /></label>
-                <label>Correo institucional<input readOnly value={openRequest.correo} /></label>
-                <label>Teléfono y dirección<input readOnly value={`${openRequest.telefono} • ${openRequest.direccion}`} /></label>
+                <label>Certificación de Inglés (CEL)<input readOnly value={openRequest.inglesCel} /></label>
               </form>
 
-              <div className="detail-section-title">2. Documentos adjuntos y comprobante de aranceles</div>
-              <div className="documents-review-grid">
-                <div className="doc-review-card">
-                  <div className="doc-review-icon"><Icon name="document" size={20} /></div>
-                  <div className="doc-review-info">
-                    <strong>Copia de cédula de identidad</strong>
-                    <span>Archivo: {openRequest.docCedula}</span>
-                  </div>
-                  <span className="req-status-pill completo">Verificado</span>
-                </div>
-                <div className="doc-review-card">
-                  <div className="doc-review-icon"><Icon name="card" size={20} /></div>
-                  <div className="doc-review-info">
-                    <strong>Arancel de Secretaría General ({openRequest.arancelRecibo})</strong>
-                    <span>{openRequest.arancelMonto} • {openRequest.docComprobante}</span>
-                  </div>
-                  <span className="req-status-pill completo">Pagado</span>
+              <div className="detail-section-title">2. Validación financiera (Área Financiera — Solo lectura)</div>
+              <div className={`finance-gate-box ${financeApproved ? "ok" : "pending"}`}>
+                <Icon name={financeApproved ? "check" : "alert"} size={17} />
+                <div>
+                  <strong>
+                    {financeApproved
+                      ? "Pago y Paz y Salvo confirmados por Área Financiera"
+                      : "Pendiente de validación de pago por el Área Financiera"}
+                  </strong>
+                  <span>
+                    Recibo {openRequest.arancelRecibo} • Estado de pago: <b>{formatPaymentLabel(openRequest.pagoEstado).text}</b>.{" "}
+                    {!financeApproved && "No se puede emitir la Orden de Retiro hasta que Finanzas confirme el pago (RN-09)."}
+                  </span>
                 </div>
               </div>
 
-              <div className="detail-section-title">3. Lista de comprobación reglamentaria (Secretaría General)</div>
+              <div className="detail-section-title">3. Lista de comprobación académica (Secretaría General)</div>
               <div className="verification-checklist">
-                {checklistLabels.map((item) => (
+                {academicChecklistLabels.map((item) => (
                   <label className="checklist-row" key={item.key}>
                     <input
                       checked={checklist[item.key]}
@@ -1723,11 +2277,11 @@ function StudentServicesPortal({
                 ))}
               </div>
 
-              <div className="detail-section-title">4. Dictamen y observaciones del revisor</div>
+              <div className="detail-section-title">4. Dictamen y observaciones de Secretaría General</div>
               <div className="reviewer-notes-box">
                 <textarea
                   onChange={(e) => setReviewComment(e.target.value)}
-                  placeholder="Registre observaciones para el estudiante o el número de Orden de Retiro de Diploma..."
+                  placeholder="Registre observaciones académicas o el dictamen final para el estudiante..."
                   rows={3}
                   value={reviewComment}
                 />
@@ -1735,16 +2289,14 @@ function StudentServicesPortal({
             </div>
 
             <div className="detail-modal-actions">
-              <button className="secondary-button" onClick={() => setOpenRequest(null)} type="button">
-                Cerrar
-              </button>
+              <button className="secondary-button" onClick={() => setOpenRequest(null)} type="button">Cerrar</button>
               <button
                 className="reject-button"
                 onClick={() =>
                   updateRequestStatus(
                     "Rechazada",
                     "Rechazado",
-                    "Solicitud rechazada por incumplimiento de requisitos académicos o documentales."
+                    "Solicitud rechazada por incumplimiento de requisitos académicos."
                   )
                 }
                 type="button"
@@ -1756,8 +2308,8 @@ function StudentServicesPortal({
                 onClick={() =>
                   updateRequestStatus(
                     "Requiere correccion",
-                    "En espera",
-                    "Se solicita subsanar documentación o completar requisitos pendientes."
+                    "Requiere corrección",
+                    "Se solicita subsanar documentación académica pendiente."
                   )
                 }
                 type="button"
@@ -1766,7 +2318,7 @@ function StudentServicesPortal({
               </button>
               <button
                 className="validate-button"
-                disabled={!allChecked}
+                disabled={!allAcademicChecked || !financeApproved}
                 onClick={() =>
                   updateRequestStatus(
                     "Aprobada",
@@ -1774,7 +2326,13 @@ function StudentServicesPortal({
                     "Revisión Final aprobada. Se emite Orden de Retiro de Diploma."
                   )
                 }
-                title={!allChecked ? "Marque todos los puntos de la lista de comprobación para aprobar" : ""}
+                title={
+                  !financeApproved
+                    ? "Finanzas debe confirmar el pago primero"
+                    : !allAcademicChecked
+                      ? "Marque todos los requisitos académicos para aprobar"
+                      : ""
+                }
                 type="button"
               >
                 <Icon name="check" /> Aprobar y emitir Orden de Retiro
@@ -1787,40 +2345,404 @@ function StudentServicesPortal({
   );
 }
 
-function ProfileSelection({
-  activeStudent,
-  activeReviewer,
-  studentsList,
-  reviewersList,
-  onSelectStudent,
-  onSelectReviewer,
-  onStudentAccess,
-  onServicesAccess,
-  onGenerateRandomStudent,
+function AdministradorDiticPortal({
+  reviewer,
   onLogout,
+  onProfilesChanged,
 }: {
-  activeStudent: StudentProfileData;
-  activeReviewer: ReviewerUser;
-  studentsList: StudentProfileData[];
-  reviewersList: ReviewerUser[];
-  onSelectStudent: (st: StudentProfileData) => void;
-  onSelectReviewer: (rev: ReviewerUser) => void;
-  onStudentAccess: () => void;
-  onServicesAccess: () => void;
-  onGenerateRandomStudent: (escenario: string) => Promise<void>;
+  reviewer: ReviewerUser;
   onLogout: () => void;
+  onProfilesChanged: () => void;
 }) {
-  const [generating, setGenerating] = useState(false);
-  const [scenario, setScenario] = useState("aleatorio");
+  const [tab, setTab] = useState<"usuarios" | "auditoria">("usuarios");
+  const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [logs, setLogs] = useState<AuditLogRow[]>([]);
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [newCedula, setNewCedula] = useState("");
+  const [newNombre, setNewNombre] = useState("");
+  const [newCorreo, setNewCorreo] = useState("");
+  const [newRol, setNewRol] = useState<AdminUserRow["rol"]>("Revisor");
+  const [formMsg, setFormMsg] = useState("");
 
-  const handleGenerate = async () => {
-    setGenerating(true);
+  const loadAdminData = async () => {
     try {
-      await onGenerateRandomStudent(scenario);
-    } finally {
-      setGenerating(false);
+      const [uRes, aRes] = await Promise.all([
+        fetch("/api/db/usuarios", { headers: { "x-user-role": reviewer.rol } }),
+        fetch("/api/db/auditoria", { headers: { "x-user-role": reviewer.rol } }),
+      ]);
+      if (uRes.ok) {
+        const uData = await uRes.json();
+        if (uData.ok && Array.isArray(uData.usuarios)) setUsers(uData.usuarios);
+      }
+      if (aRes.ok) {
+        const aData = await aRes.json();
+        if (aData.ok && Array.isArray(aData.logs)) setLogs(aData.logs);
+      }
+    } catch {
+      // ignore
     }
   };
+
+  useEffect(() => {
+    loadAdminData();
+  }, []);
+
+  const handleRoleChange = async (usuarioId: number, rol: AdminUserRow["rol"]) => {
+    try {
+      await fetch("/api/db/usuarios/actualizar", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-role": reviewer.rol,
+        },
+        body: JSON.stringify({ usuario_id: usuarioId, rol }),
+      });
+      await loadAdminData();
+      onProfilesChanged();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleActive = async (usuarioId: number, currentActive: boolean) => {
+    try {
+      await fetch("/api/db/usuarios/actualizar", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-role": reviewer.rol,
+        },
+        body: JSON.stringify({ usuario_id: usuarioId, activo: !currentActive }),
+      });
+      await loadAdminData();
+      onProfilesChanged();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCreateUser = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setFormMsg("");
+    try {
+      const res = await fetch("/api/db/usuarios", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-role": reviewer.rol,
+        },
+        body: JSON.stringify({
+          cedula: newCedula,
+          nombre: newNombre,
+          correo: newCorreo,
+          rol: newRol,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setFormMsg(data.error || "No se pudo crear el usuario (verifique que cédula y correo no estén repetidos).");
+        return;
+      }
+      setNewCedula("");
+      setNewNombre("");
+      setNewCorreo("");
+      setShowNewModal(false);
+      await loadAdminData();
+      onProfilesChanged();
+    } catch {
+      setFormMsg("Error al guardar usuario.");
+    }
+  };
+
+  const activeUsersCount = users.filter((u) => u.activo).length;
+  const staffCount = users.filter((u) => u.rol !== "Estudiante").length;
+  const studentCount = users.filter((u) => u.rol === "Estudiante").length;
+
+  return (
+    <div className="app-shell service-shell">
+      <header className="topbar">
+        <div className="brand">
+          <img alt="" className="brand-mark" src={utpLogo} />
+          <span>Administración UTP</span>
+        </div>
+        <div className="top-actions">
+          <Icon name="calendar" />
+          <Icon name="clock" />
+          <Icon name="help" />
+          <button aria-label="Cerrar sesión" className="user-menu" onClick={onLogout} type="button">
+            <Icon name="user" /> ADMIN DITIC ▾
+          </button>
+        </div>
+      </header>
+
+      <aside className="sidebar">
+        <div className="sidebar-profile">
+          <div className="small-avatar"><Icon name="key" size={30} /></div>
+          <div>
+            <strong>{reviewer.nombre}</strong>
+            <span className="online"><i /> {reviewer.area_cargo}</span>
+            <span className="period">Periodo: II-2026</span>
+          </div>
+        </div>
+        <nav aria-label="Menú de Administrador DITIC">
+          <button
+            className={`nav-item ${tab === "usuarios" ? "active" : ""}`}
+            onClick={() => setTab("usuarios")}
+            type="button"
+          >
+            <Icon name="user" size={16} /><span>Gestión de usuarios</span>
+          </button>
+          <button
+            className={`nav-item ${tab === "auditoria" ? "active" : ""}`}
+            onClick={() => {
+              setTab("auditoria");
+              loadAdminData();
+            }}
+            type="button"
+          >
+            <Icon name="list" size={16} /><span>Bitácora de auditoría</span>
+          </button>
+          <button className="nav-item" onClick={onLogout} type="button">
+            <Icon name="logout" size={16} /><span>Salir</span>
+          </button>
+        </nav>
+      </aside>
+
+      <main>
+        <h1>{tab === "usuarios" ? "Gestión de Usuarios y Roles" : "Bitácora de Auditoría del Sistema"}</h1>
+        <div className="breadcrumb">
+          <Icon name="home" size={14} /><span>Inicio</span><i>/</i><span>Administración DITIC</span><i>/</i>
+          <span>{tab === "usuarios" ? "Gestión de usuarios" : "Bitácora de auditoría"}</span>
+        </div>
+
+        {tab === "usuarios" ? (
+          <>
+            <div className="service-kpi-grid">
+              <div className="service-kpi-card">
+                <span>Total usuarios</span>
+                <strong>{users.length}</strong>
+                <small>Cuentas registradas</small>
+              </div>
+              <div className="service-kpi-card confirmed">
+                <span>Cuentas activas</span>
+                <strong>{activeUsersCount}</strong>
+                <small>Con acceso habilitado</small>
+              </div>
+              <div className="service-kpi-card pending">
+                <span>Personal administrativo</span>
+                <strong>{staffCount}</strong>
+                <small>Secretaría, Finanzas y Admin</small>
+              </div>
+              <div className="service-kpi-card">
+                <span>Estudiantes</span>
+                <strong>{studentCount}</strong>
+                <small>Cuentas de portal estudiantil</small>
+              </div>
+            </div>
+
+            <section className="service-content">
+              <div className="service-section-heading">
+                <div>
+                  <h2>Control de Accesos y Perfiles (CU-10)</h2>
+                  <p>Cree cuentas de personal, asigne roles y active o desactive accesos sin intervenir en la aprobación de diplomas.</p>
+                </div>
+                <div className="service-heading-actions">
+                  <button className="primary-button" onClick={() => setShowNewModal(true)} type="button">
+                    + Nuevo usuario
+                  </button>
+                </div>
+              </div>
+
+              <div className="requests-table-wrap">
+                <table className="requests-table">
+                  <thead>
+                    <tr>
+                      <th>Cédula</th>
+                      <th>Nombre</th>
+                      <th>Correo institucional</th>
+                      <th>Rol asignado</th>
+                      <th>Estado</th>
+                      <th>Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {users.map((u) => (
+                      <tr key={u.usuario_id}>
+                        <td><strong>{u.cedula}</strong></td>
+                        <td>{u.nombre}</td>
+                        <td>{u.correo}</td>
+                        <td>
+                          <select
+                            aria-label={`Rol de ${u.nombre}`}
+                            className="role-inline-select"
+                            onChange={(e) => handleRoleChange(u.usuario_id, e.target.value as AdminUserRow["rol"])}
+                            value={u.rol}
+                          >
+                            <option value="Estudiante">Estudiante</option>
+                            <option value="Revisor">Revisor (Secretaría General)</option>
+                            <option value="Finanzas">Finanzas (Área Financiera)</option>
+                            <option value="Administrador">Administrador (DITIC)</option>
+                          </select>
+                        </td>
+                        <td>
+                          <span className={`table-status ${u.activo ? "confirmado" : "rechazado"}`}>
+                            {u.activo ? "Activo" : "Inactivo"}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            className="review-action-btn"
+                            disabled={u.usuario_id === reviewer.usuario_id}
+                            onClick={() => handleToggleActive(u.usuario_id, u.activo)}
+                            type="button"
+                          >
+                            {u.activo ? "Desactivar" : "Activar"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        ) : (
+          <section className="service-content">
+            <div className="service-section-heading">
+              <div>
+                <h2>Historial de Movimientos y Trazabilidad (RF-12 / RNF-06)</h2>
+                <p>Registro inmutable de todas las acciones realizadas por estudiantes, Finanzas y Secretaría General.</p>
+              </div>
+              <div className="service-heading-actions">
+                <span>{logs.length} eventos</span>
+              </div>
+            </div>
+
+            <div className="requests-table-wrap">
+              <table className="requests-table">
+                <thead>
+                  <tr>
+                    <th>Fecha y hora</th>
+                    <th>N.º Solicitud</th>
+                    <th>Usuario responsable</th>
+                    <th>Rol</th>
+                    <th>Estado anterior</th>
+                    <th>Estado nuevo</th>
+                    <th>Detalle</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {logs.map((log) => (
+                    <tr key={log.historial_id}>
+                      <td>{log.fecha}</td>
+                      <td><strong>{log.numero_solicitud}</strong></td>
+                      <td>{log.usuario}</td>
+                      <td><span className="receipt-code">{log.rol}</span></td>
+                      <td>{log.estado_anterior}</td>
+                      <td><span className={`table-status ${formatStatusLabel(log.estado_nuevo).css}`}>{log.estado_nuevo}</span></td>
+                      <td>{log.comentario}</td>
+                    </tr>
+                  ))}
+                  {logs.length === 0 && (
+                    <tr><td className="empty-results" colSpan={7}>Aún no hay movimientos registrados en la bitácora.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+      </main>
+      <footer><Icon name="key" /> Administración DITIC • Control de roles y auditoría</footer>
+
+      {showNewModal && (
+        <div className="modal-backdrop" role="presentation">
+          <section aria-labelledby="new-user-title" aria-modal="true" className="request-detail-modal" role="dialog" style={{ maxWidth: 540 }}>
+            <div className="detail-modal-heading">
+              <div>
+                <span>Gestión de accesos</span>
+                <h2 id="new-user-title">Registrar nuevo usuario</h2>
+              </div>
+              <button aria-label="Cerrar" onClick={() => setShowNewModal(false)} type="button">×</button>
+            </div>
+            <form onSubmit={handleCreateUser}>
+              <div className="detail-form" style={{ gridTemplateColumns: "1fr" }}>
+                <label>
+                  Cédula *
+                  <input onChange={(e) => setNewCedula(e.target.value)} placeholder="Ej. 8-750-1122" required value={newCedula} />
+                </label>
+                <label>
+                  Nombre completo *
+                  <input onChange={(e) => setNewNombre(e.target.value)} placeholder="Ej. Analista Secretaría" required value={newNombre} />
+                </label>
+                <label>
+                  Correo institucional *
+                  <input onChange={(e) => setNewCorreo(e.target.value)} placeholder="nombre@utp.ac.pa" required type="email" value={newCorreo} />
+                </label>
+                <label>
+                  Rol del usuario *
+                  <select className="role-inline-select" onChange={(e) => setNewRol(e.target.value as AdminUserRow["rol"])} style={{ height: 37, marginTop: 6, width: "100%" }} value={newRol}>
+                    <option value="Revisor">Revisor (Secretaría General)</option>
+                    <option value="Finanzas">Finanzas (Área Financiera)</option>
+                    <option value="Administrador">Administrador (DITIC)</option>
+                    <option value="Estudiante">Estudiante</option>
+                  </select>
+                </label>
+              </div>
+              {formMsg && <div className="form-validation-error" style={{ margin: "0 25px 14px" }}>{formMsg}</div>}
+              <div className="detail-modal-actions">
+                <button className="secondary-button" onClick={() => setShowNewModal(false)} type="button">Cancelar</button>
+                <button className="primary-button" type="submit">Guardar usuario</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StudentServicesPortal({
+  reviewer,
+  onExit,
+  onProfilesChanged,
+}: {
+  reviewer: ReviewerUser;
+  onExit: () => void;
+  onProfilesChanged: () => void;
+}) {
+  if (reviewer.rol === "Finanzas") {
+    return <FinanzasPortal onLogout={onExit} reviewer={reviewer} />;
+  }
+  if (reviewer.rol === "Administrador") {
+    return (
+      <AdministradorDiticPortal
+        onLogout={onExit}
+        onProfilesChanged={onProfilesChanged}
+        reviewer={reviewer}
+      />
+    );
+  }
+  return <SecretariaGeneralPortal onLogout={onExit} reviewer={reviewer} />;
+}
+
+function ProfileSelection({
+  sessionRole,
+  onStudentAccess,
+  onServicesAccess,
+  onLogout,
+}: {
+  sessionRole: "Estudiante" | "Revisor" | "Finanzas" | "Administrador";
+  onStudentAccess: () => void;
+  onServicesAccess: () => void;
+  onLogout: () => void;
+}) {
+  const isStudent = sessionRole === "Estudiante";
+  const staffLabel =
+    sessionRole === "Finanzas"
+      ? "ÁREA FINANCIERA"
+      : sessionRole === "Administrador"
+        ? "ADMINISTRACIÓN DEL SISTEMA"
+        : "SERVICIOS ESTUDIANTILES";
 
   return (
     <div className="profile-page">
@@ -1835,85 +2757,18 @@ function ProfileSelection({
         <h1>Perfiles de Usuario</h1>
         <div className="profile-divider" />
         <div className="profile-options">
-          <button onClick={onStudentAccess} type="button">
+          <button disabled={!isStudent} onClick={onStudentAccess} type="button">
             <span className="profile-radio" />
-            <span>
-              ESTUDIANTES — <small style={{ fontWeight: 400, color: "#277ca7" }}>{activeStudent.nombres} {activeStudent.apellidos} ({activeStudent.cedula} • {activeStudent.sede})</small>
-            </span>
+            <span>ESTUDIANTES</span>
           </button>
           <button disabled type="button">
             <span className="profile-radio" />
             <span>ESTUDIANTE PREINGRESO</span>
           </button>
-          <button onClick={onServicesAccess} type="button">
+          <button disabled={isStudent} onClick={onServicesAccess} type="button">
             <span className="profile-radio" />
-            <span>
-              SERVICIOS ESTUDIANTILES — <small style={{ fontWeight: 400, color: "#277ca7" }}>{activeReviewer.nombre} ({activeReviewer.area_cargo})</small>
-            </span>
+            <span>{staffLabel}</span>
           </button>
-        </div>
-
-        <div className="profile-test-switcher">
-          <div className="switcher-block">
-            <label htmlFor="select-student-profile">Cambiar estudiante activo para la prueba:</label>
-            <select
-              id="select-student-profile"
-              onChange={(e) => {
-                const found = studentsList.find((s) => s.cedula === e.target.value);
-                if (found) onSelectStudent(found);
-              }}
-              value={activeStudent.cedula}
-            >
-              {studentsList.map((st) => (
-                <option key={st.cedula} value={st.cedula}>
-                  {st.nombres} {st.apellidos} ({st.cedula}) — {st.creditos_aprobados}/{st.creditos_totales} créd. | {st.horas_servicio_social + st.horas_voluntariado}h Social | {st.sede}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="switcher-block">
-            <label htmlFor="select-reviewer-profile">Cambiar perfil revisor (Servicios Estudiantiles):</label>
-            <select
-              id="select-reviewer-profile"
-              onChange={(e) => {
-                const found = reviewersList.find((r) => r.cedula === e.target.value);
-                if (found) onSelectReviewer(found);
-              }}
-              value={activeReviewer.cedula}
-            >
-              {reviewersList.map((rev) => (
-                <option key={rev.cedula} value={rev.cedula}>
-                  {rev.nombre} ({rev.cedula}) — Rol: {rev.area_cargo}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="switcher-generator">
-            <label htmlFor="random-scenario">Generar nuevo estudiante aleatorio:</label>
-            <div className="generator-controls">
-              <select
-                id="random-scenario"
-                onChange={(e) => setScenario(e.target.value)}
-                value={scenario}
-              >
-                <option value="aleatorio">Escenario aleatorio</option>
-                <option value="tecnico_listo">Cumple Técnico (3.er año completo)</option>
-                <option value="licenciatura_completa">Cumple Licenciatura (148 créditos + Inglés + Social)</option>
-                <option value="ingenieria_completa">Cumple Ingeniería (178 créditos + V año completo)</option>
-                <option value="incompleto">Con requisitos pendientes (Para probar bloqueo)</option>
-              </select>
-              <button
-                className="primary-button"
-                disabled={generating}
-                onClick={handleGenerate}
-                type="button"
-              >
-                {generating ? "Generando..." : "+ Generar estudiante"}
-              </button>
-            </div>
-          </div>
         </div>
       </section>
       <footer className="profile-footer">© 2026 - Universidad Tecnológica de Panamá - DITIC</footer>
@@ -1931,19 +2786,22 @@ function LoginScreen({
   reviewersList: ReviewerUser[];
   onAuthenticated: (payload: {
     roleType: "student" | "reviewer";
+    role: "Estudiante" | "Revisor" | "Finanzas" | "Administrador";
     student?: StudentProfileData;
     reviewer?: ReviewerUser;
-    directPortal?: "profiles" | "student" | "services";
   }) => void;
   onGenerateRandomStudent: (escenario: string) => Promise<StudentProfileData | null>;
 }) {
-  const [cedula, setCedula] = useState("3-749-2120");
-  const [password, setPassword] = useState("123456");
+  const [cedula, setCedula] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [showRecoveryNotice, setShowRecoveryNotice] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [loadingLogin, setLoadingLogin] = useState(false);
   const [generatingRandom, setGeneratingRandom] = useState(false);
+  const [randomScenario, setRandomScenario] = useState("aleatorio");
+  const [selectedTestAccount, setSelectedTestAccount] = useState("");
+  const [simNotice, setSimNotice] = useState("");
 
   const submitLogin = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1964,15 +2822,16 @@ function LoginScreen({
         return;
       }
 
-      if (data.studentProfile) {
+      if (data.user?.rol === "Estudiante" && data.studentProfile) {
         onAuthenticated({
           roleType: "student",
+          role: "Estudiante",
           student: data.studentProfile,
-          directPortal: "profiles",
         });
       } else if (data.user) {
         onAuthenticated({
           roleType: "reviewer",
+          role: data.user.rol,
           reviewer: {
             usuario_id: data.user.usuario_id,
             cedula: data.user.cedula,
@@ -1981,49 +2840,51 @@ function LoginScreen({
             rol: data.user.rol,
             area_cargo: data.user.area_cargo || data.user.rol,
           },
-          directPortal: "profiles",
         });
       }
     } catch {
-      // Fallback local si no responde endpoint
       const foundSt = studentsList.find(
         (s) => s.cedula === cedula.trim() || s.correo.toLowerCase() === cedula.trim().toLowerCase()
       );
       const foundRev = reviewersList.find(
         (r) => r.cedula === cedula.trim() || r.correo.toLowerCase() === cedula.trim().toLowerCase()
       );
-      if (foundSt) {
-        onAuthenticated({ roleType: "student", student: foundSt, directPortal: "profiles" });
-      } else if (foundRev) {
-        onAuthenticated({ roleType: "reviewer", reviewer: foundRev, directPortal: "profiles" });
+      if (foundSt && (password === "123456" || password === "Israel0660")) {
+        onAuthenticated({ roleType: "student", role: "Estudiante", student: foundSt });
+      } else if (foundRev && (password === "123456" || password === "Israel0660")) {
+        onAuthenticated({
+          roleType: "reviewer",
+          role: foundRev.rol as "Revisor" | "Finanzas" | "Administrador",
+          reviewer: foundRev,
+        });
       } else {
-        setLoginError("No se encontró un perfil con esa cédula. Seleccione uno de los perfiles de prueba.");
+        setLoginError("Credenciales inválidas. Seleccione una cuenta de prueba o verifique su contraseña.");
       }
     } finally {
       setLoadingLogin(false);
     }
   };
 
-  const quickSelectStudent = (st: StudentProfileData) => {
-    setCedula(st.cedula);
-    setPassword("123456");
+  const handleSelectTestAccount = (value: string) => {
+    setSelectedTestAccount(value);
     setLoginError("");
+    setSimNotice("");
+    if (!value) return;
+    setCedula(value);
+    setPassword("123456");
   };
 
-  const quickSelectReviewer = (rev: ReviewerUser) => {
-    setCedula(rev.cedula);
-    setPassword("123456");
-    setLoginError("");
-  };
-
-  const handleQuickRandom = async (escenario: string) => {
+  const handleQuickRandom = async () => {
     setGeneratingRandom(true);
     setLoginError("");
+    setSimNotice("");
     try {
-      const created = await onGenerateRandomStudent(escenario);
+      const created = await onGenerateRandomStudent(randomScenario);
       if (created) {
         setCedula(created.cedula);
         setPassword("123456");
+        setSelectedTestAccount(created.cedula);
+        setSimNotice(`Estudiante creado: ${created.nombres} ${created.apellidos} (${created.cedula})`);
       }
     } finally {
       setGeneratingRandom(false);
@@ -2092,7 +2953,6 @@ function LoginScreen({
                 </button>
               </div>
             </form>
-            <p className="demo-notice">Clave de acceso para perfiles de prueba: <b>123456</b></p>
           </section>
 
           <aside className="recovery-card">
@@ -2101,101 +2961,68 @@ function LoginScreen({
             <button onClick={() => setShowRecoveryNotice((visible) => !visible)} type="button">Recuperar acceso</button>
             {showRecoveryNotice && (
               <p className="recovery-notice" role="status">
-                Utilice cualquiera de los perfiles inferiores con la clave <b>123456</b>.
+                Para pruebas en entorno local, seleccione una cuenta en la barra inferior (clave: <b>123456</b>).
               </p>
             )}
           </aside>
         </div>
 
-        <section className="test-profiles-panel" aria-label="Perfiles rápidos de prueba">
-          <div className="test-profiles-header">
-            <div>
-              <strong>Perfiles de prueba rápidos (Autocompletar credenciales)</strong>
-              <p>Haga clic en un estudiante o revisor para cargar su cédula y clave, o genere un estudiante aleatorio.</p>
-            </div>
-            <div className="random-gen-buttons">
-              <button
-                className="gen-random-btn"
-                disabled={generatingRandom}
-                onClick={() => handleQuickRandom("aleatorio")}
-                type="button"
-              >
-                {generatingRandom ? "Generando..." : "+ Estudiante aleatorio"}
-              </button>
-              <button
-                className="gen-random-btn"
-                disabled={generatingRandom}
-                onClick={() => handleQuickRandom("ingenieria_completa")}
-                type="button"
-              >
-                + Aleatorio (Cumple Ingeniería)
-              </button>
-              <button
-                className="gen-random-btn"
-                disabled={generatingRandom}
-                onClick={() => handleQuickRandom("incompleto")}
-                type="button"
-              >
-                + Aleatorio (Con pendientes)
-              </button>
-            </div>
-          </div>
-
-          <div className="test-profiles-columns">
-            <div className="test-profiles-group">
-              <h3>Perfiles de Estudiantes</h3>
-              <div className="test-profile-list">
-                {studentsList.map((st) => {
-                  const statusSummary = st.habilitado_ingenieria
-                    ? "Habilitado: Técnico, Lic. e Ingeniería"
-                    : st.creditos_aprobados >= 148 && st.habilitado_licenciatura
-                      ? "Habilitado: Técnico y Licenciatura (100%)"
-                      : st.habilitado_tecnico
-                        ? "Habilitado: Técnico (4.º año Lic. en curso)"
-                        : "Requisitos pendientes (Bloqueado)";
-                  return (
-                    <button
-                      className={`test-profile-chip ${cedula === st.cedula ? "selected" : ""}`}
-                      key={st.cedula}
-                      onClick={() => quickSelectStudent(st)}
-                      type="button"
-                    >
-                      <div className="chip-top">
-                        <strong>{st.nombres} {st.apellidos}</strong>
-                        <span>{st.cedula}</span>
-                      </div>
-                      <small>{statusSummary} • {st.sede}</small>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="test-profiles-group">
-              <h3>Personal Revisor y Administrativo</h3>
-              <div className="test-profile-list">
-                {reviewersList.map((rev) => (
-                  <button
-                    className={`test-profile-chip reviewer-chip ${cedula === rev.cedula ? "selected" : ""}`}
-                    key={rev.cedula}
-                    onClick={() => quickSelectReviewer(rev)}
-                    type="button"
-                  >
-                    <div className="chip-top">
-                      <strong>{rev.nombre}</strong>
-                      <span>{rev.cedula}</span>
-                    </div>
-                    <small>Rol: {rev.area_cargo} • {rev.correo}</small>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
         <section className="login-news" aria-labelledby="news-title">
           <h2 id="news-title"><Icon name="document" size={15} /> Noticias</h2>
           <p><strong>¡ATENCIÓN!</strong> Los créditos de técnicos y licenciaturas tendrán un costo de B/.5.00; para postgrados y maestrías es de B/.10.00.</p>
+        </section>
+
+        <section className="sim-bar" aria-label="Simulador de cuentas de prueba">
+          <div className="sim-bar-group">
+            <label htmlFor="sim-account">Cuenta de prueba</label>
+            <select
+              id="sim-account"
+              onChange={(e) => handleSelectTestAccount(e.target.value)}
+              value={selectedTestAccount}
+            >
+              <option value="">-- Seleccionar usuario para rellenar --</option>
+              <optgroup label="Estudiantes">
+                {studentsList.map((st) => (
+                  <option key={st.cedula} value={st.cedula}>
+                    {st.nombres} {st.apellidos} ({st.cedula}) — {st.sede}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Personal Administrativo">
+                {reviewersList.map((rev) => (
+                  <option key={rev.cedula} value={rev.cedula}>
+                    {rev.nombre} ({rev.cedula}) — {rev.area_cargo}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+          </div>
+
+          <div className="sim-bar-group">
+            <label htmlFor="sim-scenario">Nuevo estudiante aleatorio</label>
+            <div className="sim-bar-inline">
+              <select
+                id="sim-scenario"
+                onChange={(e) => setRandomScenario(e.target.value)}
+                value={randomScenario}
+              >
+                <option value="aleatorio">Escenario aleatorio</option>
+                <option value="tecnico_listo">Cumple Técnico</option>
+                <option value="licenciatura_completa">Cumple Licenciatura</option>
+                <option value="ingenieria_completa">Cumple Ingeniería</option>
+                <option value="incompleto">Con requisitos pendientes</option>
+              </select>
+              <button
+                className="sim-gen-btn"
+                disabled={generatingRandom}
+                onClick={handleQuickRandom}
+                type="button"
+              >
+                {generatingRandom ? "Creando..." : "+ Generar"}
+              </button>
+            </div>
+          </div>
+          {simNotice && <div className="sim-bar-notice">{simNotice}</div>}
         </section>
 
         <footer className="login-footer">© 2026 - Universidad Tecnológica de Panamá - DITIC</footer>
@@ -2208,10 +3035,14 @@ export default function App() {
   const [selected, setSelected] = useState("Inicio");
   const [activeParent, setActiveParent] = useState("Inicio");
   const [portal, setPortal] = useState<"login" | "profiles" | "student" | "services">("login");
+  const [sessionRole, setSessionRole] = useState<"Estudiante" | "Revisor" | "Finanzas" | "Administrador">("Estudiante");
   const [studentsList, setStudentsList] = useState<StudentProfileData[]>(defaultStudentsList);
   const [reviewersList, setReviewersList] = useState<ReviewerUser[]>(defaultReviewersList);
   const [activeStudent, setActiveStudent] = useState<StudentProfileData>(defaultStudentsList[0]);
   const [activeReviewer, setActiveReviewer] = useState<ReviewerUser>(defaultReviewersList[0]);
+  const [studentToast, setStudentToast] = useState<{ msg: string; type: "success" | "warning" | "error" } | null>(null);
+  const [studentNotifRefresh, setStudentNotifRefresh] = useState(0);
+  const [studentUnreadCount, setStudentUnreadCount] = useState(0);
 
   const loadProfilesFromDb = async () => {
     try {
@@ -2252,9 +3083,15 @@ export default function App() {
         return created;
       }
     } catch {
-      // Fallback local en caso de estar sin backend
+      // ignore
     }
     return null;
+  };
+
+  const handleLogout = () => {
+    setPortal("login");
+    setSelected("Inicio");
+    setActiveParent("Inicio");
   };
 
   const handleSelectMenu = (label: string, parentLabel?: string) => {
@@ -2276,14 +3113,15 @@ export default function App() {
   if (portal === "login") {
     return (
       <LoginScreen
-        onAuthenticated={({ roleType, student, reviewer, directPortal }) => {
+        onAuthenticated={({ roleType, role, student, reviewer }) => {
+          setSessionRole(role);
           if (roleType === "student" && student) {
             setActiveStudent(student);
           }
           if (roleType === "reviewer" && reviewer) {
             setActiveReviewer(reviewer);
           }
-          setPortal(directPortal || "profiles");
+          setPortal("profiles");
         }}
         onGenerateRandomStudent={handleGenerateRandomStudent}
         reviewersList={reviewersList}
@@ -2295,28 +3133,39 @@ export default function App() {
   if (portal === "profiles") {
     return (
       <ProfileSelection
-        activeReviewer={activeReviewer}
-        activeStudent={activeStudent}
-        onGenerateRandomStudent={async (escenario) => {
-          await handleGenerateRandomStudent(escenario);
+        onLogout={handleLogout}
+        onServicesAccess={() => {
+          if (sessionRole === "Estudiante") return;
+          setPortal("services");
         }}
-        onLogout={() => setPortal("login")}
-        onSelectReviewer={setActiveReviewer}
-        onSelectStudent={setActiveStudent}
-        onServicesAccess={() => setPortal("services")}
         onStudentAccess={() => {
+          if (sessionRole !== "Estudiante") return;
           setSelected("Inicio");
           setActiveParent("Inicio");
           setPortal("student");
         }}
-        reviewersList={reviewersList}
-        studentsList={studentsList}
+        sessionRole={sessionRole}
       />
     );
   }
 
   if (portal === "services") {
-    return <StudentServicesPortal onExit={() => setPortal("profiles")} reviewer={activeReviewer} />;
+    if (sessionRole === "Estudiante") {
+      setPortal("student");
+      return null;
+    }
+    return (
+      <StudentServicesPortal
+        onExit={handleLogout}
+        onProfilesChanged={loadProfilesFromDb}
+        reviewer={activeReviewer}
+      />
+    );
+  }
+
+  if (sessionRole !== "Estudiante") {
+    setPortal("services");
+    return null;
   }
 
   return (
@@ -2327,23 +3176,35 @@ export default function App() {
           <span>Matrícula UTP</span>
         </div>
         <div className="top-actions">
+          <NotificationBell
+            onUnreadCountChange={setStudentUnreadCount}
+            refreshKey={studentNotifRefresh}
+            usuarioId={activeStudent.usuario_id || 1}
+          />
           <Icon name="calendar" />
           <Icon name="clock" />
           <Icon name="menu" />
           <Icon name="help" />
           <button
-            aria-label="Cambiar perfil o cerrar sesión"
+            aria-label="Cerrar sesión"
             className="user-menu"
-            onClick={() => setPortal("profiles")}
+            onClick={handleLogout}
             type="button"
           >
             <Icon name="user" /> {activeStudent.nombres.toUpperCase()} ▾
           </button>
         </div>
       </header>
+      {studentToast && (
+        <ToastBanner
+          message={studentToast.msg}
+          onClose={() => setStudentToast(null)}
+          type={studentToast.type}
+        />
+      )}
       <Sidebar
         activeParent={activeParent}
-        onExit={() => setPortal("login")}
+        onExit={handleLogout}
         onSelect={handleSelectMenu}
         selected={selected}
         studentName={activeStudent.nombres}
@@ -2363,12 +3224,18 @@ export default function App() {
         ) : isMatriculaView ? (
           <MatriculaInactiveView />
         ) : isDiplomaView ? (
-          <TitleRequest student={activeStudent} />
+          <TitleRequest
+            onNotify={(msg, type = "success") => {
+              setStudentToast({ msg, type });
+              setStudentNotifRefresh((n) => n + 1);
+            }}
+            student={activeStudent}
+          />
         ) : (
           <MatriculaInactiveView />
         )}
       </main>
-      <footer><Icon name="mail" /> Mensajes <b>1</b></footer>
+      <footer><Icon name="mail" /> Mensajes <b>{studentUnreadCount}</b></footer>
       <button className="chat" aria-label="Abrir chat" type="button">
         <span>•••</span>
       </button>

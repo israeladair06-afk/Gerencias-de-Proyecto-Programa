@@ -2,24 +2,54 @@ import { defineConfig, type HtmlTagDescriptor, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
+import { spawn } from 'node:child_process'
 
 import siteConfiguration from './.figma/make/site.json'
 
-const execFileAsync = promisify(execFile)
 const PSQL_PATH = 'C:\\Program Files\\PostgreSQL\\18\\bin\\psql.exe'
 const PG_CONN = 'postgresql://postgres:Israel0660@localhost:5432/diploutp'
 
+function execPsqlStdin(sql: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      PSQL_PATH,
+      [PG_CONN, '-v', 'ON_ERROR_STOP=1', '-t', '-A'],
+      {
+        env: { ...process.env, PGCLIENTENCODING: 'UTF8' },
+        windowsHide: true,
+      }
+    )
+
+    let stdout = ''
+    let stderr = ''
+
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+
+    child.on('error', (err) => reject(err))
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve(stdout.trim())
+      } else {
+        reject(new Error(stderr.trim() || `psql exited with code ${code}`))
+      }
+    })
+
+    child.stdin.write(sql, 'utf8')
+    child.stdin.end()
+  })
+}
+
 async function runPgJsonQuery(sql: string) {
-  const wrapped = `SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (${sql}) t;`
-  const { stdout } = await execFileAsync(PSQL_PATH, [PG_CONN, '-t', '-A', '-c', wrapped], { encoding: 'utf8' })
-  return JSON.parse(stdout.trim() || '[]')
+  const wrapped = `SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (${sql}) t;\n`
+  const out = await execPsqlStdin(wrapped)
+  return JSON.parse(out || '[]')
 }
 
 async function runPgCommand(sql: string) {
-  const { stdout } = await execFileAsync(PSQL_PATH, [PG_CONN, '-t', '-A', '-c', sql], { encoding: 'utf8' })
-  return stdout.trim()
+  return execPsqlStdin(`${sql}\n`)
 }
 
 function diploUtpPostgresApiPlugin(): Plugin {
@@ -372,6 +402,12 @@ function diploUtpPostgresApiPlugin(): Plugin {
                   '${tituloSol}', '${nivelSol}', 'curricular', 'Práctica Profesional',
                   UPPER('${nombre} ${apellido}'), '${recibo}', 73.00, '${estadoSol}', '${obsSol}'
                 );
+                INSERT INTO pagos (solicitud_id, monto, fecha_pago, referencia, ruta_comprobante, estado, observaciones)
+                VALUES (
+                  (SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${numSol}' LIMIT 1),
+                  73.00, CURRENT_TIMESTAMP, '${recibo}', '/uploads/${numSol}/recibo_${recibo}.pdf',
+                  'En verificacion', 'Pendiente de validación por Área Financiera'
+                );
               `)
             }
 
@@ -448,8 +484,12 @@ function diploUtpPostgresApiPlugin(): Plugin {
                 CASE WHEN COALESCE(e.ingles_cel, TRUE) THEN 'Certificado CEL UTP aprobado' ELSE 'Pendiente certificación CEL' END AS "inglesCel",
                 CASE WHEN COALESCE(e.paz_y_salvo, TRUE) THEN 'Paz y Salvo verificado en SIPAF' ELSE 'Pendiente Paz y Salvo en SIPAF' END AS "pazYSalvo",
                 COALESCE(s.modalidad_graduacion, 'Práctica Profesional') AS "modalidadGraduacion",
-                COALESCE(s.recibo_pago, 'BNC-2026-04821') AS "arancelRecibo",
-                ('B/. ' || COALESCE(s.monto_arancel, 73.00)::text || ' (Diploma B/. 63.00 + Historial B/. 10.00)') AS "arancelMonto",
+                COALESCE(p.referencia, s.recibo_pago, 'BNC-2026-04821') AS "arancelRecibo",
+                ('B/. ' || COALESCE(p.monto, s.monto_arancel, 73.00)::text || ' (Diploma B/. 63.00 + Historial B/. 10.00)') AS "arancelMonto",
+                COALESCE(p.estado::text, 'En verificacion') AS "pagoEstado",
+                COALESCE(p.observaciones, '') AS "pagoObservaciones",
+                COALESCE(p.monto, s.monto_arancel, 73.00) AS "pagoMonto",
+                COALESCE(e.capitulo_honor, FALSE) AS "capituloHonor",
                 COALESCE(e.ingles_cel, TRUE) AS ingles_ok,
                 COALESCE(e.paz_y_salvo, TRUE) AS paz_salvo_ok,
                 (COALESCE(e.horas_servicio_social, 60) >= 60) AS social_ok,
@@ -460,6 +500,13 @@ function diploUtpPostgresApiPlugin(): Plugin {
                 END) AS plan_ok
               FROM solicitudes_diploma s
               JOIN estudiantes e ON s.estudiante_id = e.estudiante_id
+              LEFT JOIN LATERAL (
+                SELECT pago_id, monto, referencia, estado, observaciones
+                FROM pagos
+                WHERE pagos.solicitud_id = s.solicitud_id
+                ORDER BY pago_id DESC
+                LIMIT 1
+              ) p ON TRUE
               ORDER BY s.solicitud_id DESC
             `)
             res.end(JSON.stringify({ ok: true, solicitudes: rows }))
@@ -479,6 +526,9 @@ function diploUtpPostgresApiPlugin(): Plugin {
             const estado = esc(body.estado || 'Pendiente')
             const observaciones = esc(body.observaciones || '')
             const num = `ST-2026-${String(Math.floor(10000 + Math.random() * 90000))}`
+            const esExonerado = recibo === 'EXONERADO-HONOR'
+            const montoPago = esExonerado ? 0.00 : 73.00
+            const estadoPagoInicial = esExonerado ? 'Confirmado' : 'En verificacion'
 
             await runPgCommand(`
               INSERT INTO solicitudes_diploma (
@@ -494,22 +544,36 @@ function diploUtpPostgresApiPlugin(): Plugin {
                 '${modalidad}',
                 '${nombreDiploma}',
                 '${recibo}',
-                73.00,
+                ${montoPago},
                 '${estado}',
                 '${observaciones}'
               );
               INSERT INTO documentos (solicitud_id, tipo_documento, ruta_archivo, estado, observaciones)
               VALUES
                 ((SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${num}' LIMIT 1), 'Copia de Cédula', '/uploads/${num}/cedula_${cedula}.pdf', 'Validado', 'Adjuntado en solicitud'),
-                ((SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${num}' LIMIT 1), 'Comprobante de Pago', '/uploads/${num}/recibo_${recibo}.pdf', 'Validado', 'Arancel B/. 73.00');
+                ((SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${num}' LIMIT 1), 'Comprobante de Pago', '/uploads/${num}/recibo_${recibo}.pdf', 'Pendiente', 'Pendiente revisión de Finanzas');
               INSERT INTO pagos (solicitud_id, monto, fecha_pago, referencia, ruta_comprobante, estado, observaciones)
               VALUES
-                ((SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${num}' LIMIT 1), 73.00, CURRENT_TIMESTAMP, '${recibo}', '/uploads/${num}/recibo_${recibo}.pdf', 'Confirmado', 'Arancel Secretaría General');
+                ((SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${num}' LIMIT 1), ${montoPago}, CURRENT_TIMESTAMP, '${recibo}', '/uploads/${num}/recibo_${recibo}.pdf', '${estadoPagoInicial}', '${esExonerado ? 'Exonerado por Capítulo de Honor' : 'Enviado por estudiante, pendiente de verificación financiera'}');
               INSERT INTO historial_estados (solicitud_id, usuario_id, estado_anterior, estado_nuevo, comentario)
               VALUES (
                 (SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${num}' LIMIT 1),
                 COALESCE((SELECT usuario_id FROM estudiantes WHERE cedula = '${cedula}' LIMIT 1), 1),
                 NULL, '${estado}', 'Solicitud registrada por el estudiante'
+              );
+              INSERT INTO notificaciones (solicitud_id, usuario_id, mensaje, leida, canal)
+              VALUES (
+                (SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${num}' LIMIT 1),
+                COALESCE((SELECT usuario_id FROM estudiantes WHERE cedula = '${cedula}' LIMIT 1), 1),
+                'Su solicitud ${num} (${titulo}) fue registrada correctamente. ${esExonerado ? 'Exonerado por Capítulo de Honor; enviado a Secretaría General.' : 'Enviada a Área Financiera para verificación de pago.'}',
+                FALSE, 'Sistema'
+              );
+              INSERT INTO notificaciones (solicitud_id, usuario_id, mensaje, leida, canal)
+              VALUES (
+                (SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${num}' LIMIT 1),
+                ${esExonerado ? 5 : 6},
+                'Nueva solicitud ${num} (${nombreDiploma} — ${titulo}) ${esExonerado ? 'lista para Revisión Final en Secretaría General.' : 'requiere verificación de comprobante de pago y Paz y Salvo SIPAF.'}',
+                FALSE, 'Sistema'
               );
             `)
             res.end(JSON.stringify({ ok: true, numero_solicitud: num, estado }))
@@ -517,11 +581,23 @@ function diploUtpPostgresApiPlugin(): Plugin {
           }
 
           if (url === '/api/db/validar' && req.method === 'POST') {
+            const roleHeader = String(req.headers['x-user-role'] || '')
+            if (roleHeader && roleHeader !== 'Revisor') {
+              res.statusCode = 403
+              res.end(JSON.stringify({ ok: false, error: 'Acceso denegado: solo Secretaría General (Revisor) puede dictaminar expedientes.' }))
+              return
+            }
             const body = await readBody()
             const esc = (v: string) => String(v || '').replace(/'/g, "''")
             const id = esc(body.id)
             const nuevoEstado = esc(body.estado || 'Aprobada')
-            const comentario = esc(body.comentario || 'Validado por Secretaría General / Servicios Estudiantiles')
+            const comentario = esc(body.comentario || 'Validado por Secretaría General')
+            const notifEst =
+              nuevoEstado === 'Aprobada'
+                ? `¡Aprobada! Su solicitud ${id} completó la Revisión Final en Secretaría General. Se emitió su Orden de Retiro de Diploma.`
+                : nuevoEstado === 'Rechazada'
+                  ? `Su solicitud ${id} fue rechazada por Secretaría General. Observación: ${comentario}`
+                  : `Secretaría General solicitó una corrección en su solicitud ${id}. Detalle: ${comentario}`
 
             await runPgCommand(`
               UPDATE solicitudes_diploma
@@ -539,8 +615,232 @@ function diploUtpPostgresApiPlugin(): Plugin {
               INSERT INTO historial_estados (solicitud_id, usuario_id, estado_anterior, estado_nuevo, comentario)
               SELECT solicitud_id, 5, 'En revision', '${nuevoEstado}', '${comentario}'
               FROM solicitudes_diploma WHERE numero_solicitud = '${id}';
+
+              INSERT INTO notificaciones (solicitud_id, usuario_id, mensaje, leida, canal)
+              SELECT s.solicitud_id, COALESCE(e.usuario_id, 1), '${esc(notifEst)}', FALSE, 'Sistema'
+              FROM solicitudes_diploma s
+              JOIN estudiantes e ON s.estudiante_id = e.estudiante_id
+              WHERE s.numero_solicitud = '${id}';
             `)
             res.end(JSON.stringify({ ok: true, id, estado: nuevoEstado }))
+            return
+          }
+
+          if (url === '/api/db/validar-pago' && req.method === 'POST') {
+            const roleHeader = String(req.headers['x-user-role'] || '')
+            if (roleHeader && roleHeader !== 'Finanzas') {
+              res.statusCode = 403
+              res.end(JSON.stringify({ ok: false, error: 'Acceso denegado: solo el Área Financiera puede validar pagos.' }))
+              return
+            }
+            const body = await readBody()
+            const esc = (v: string) => String(v || '').replace(/'/g, "''")
+            const id = esc(body.id)
+            const estadoPago = esc(body.estadoPago || 'Confirmado')
+            const pazYSalvo = Boolean(body.pazYSalvo ?? true)
+            const comentario = esc(body.comentario || (estadoPago === 'Confirmado' ? 'Pago y Paz y Salvo SIPAF confirmados por Área Financiera.' : 'Comprobante rechazado por Área Financiera.'))
+            const notifEstudiantePago =
+              estadoPago === 'Confirmado'
+                ? `Área Financiera confirmó su pago y Paz y Salvo SIPAF para la solicitud ${id}. Su expediente pasó a Secretaría General.`
+                : `Área Financiera rechazó su comprobante de pago en la solicitud ${id}. Observación: ${comentario}`
+
+            await runPgCommand(`
+              INSERT INTO pagos (solicitud_id, monto, fecha_pago, referencia, ruta_comprobante, estado, observaciones)
+              SELECT s.solicitud_id, COALESCE(s.monto_arancel, 73.00), CURRENT_TIMESTAMP, COALESCE(s.recibo_pago, 'BNC-2026'), '/uploads/' || s.numero_solicitud || '/recibo.pdf', '${estadoPago}'::estado_pago_enum, '${comentario}'
+              FROM solicitudes_diploma s
+              WHERE s.numero_solicitud = '${id}'
+                AND NOT EXISTS (SELECT 1 FROM pagos p WHERE p.solicitud_id = s.solicitud_id);
+
+              UPDATE pagos
+              SET estado = '${estadoPago}'::estado_pago_enum, observaciones = '${comentario}'
+              WHERE solicitud_id = (SELECT solicitud_id FROM solicitudes_diploma WHERE numero_solicitud = '${id}' LIMIT 1);
+
+              UPDATE estudiantes
+              SET paz_y_salvo = ${pazYSalvo}
+              WHERE estudiante_id = (SELECT estudiante_id FROM solicitudes_diploma WHERE numero_solicitud = '${id}' LIMIT 1);
+
+              ${estadoPago === 'Rechazado' ? `
+              UPDATE solicitudes_diploma
+              SET estado = 'Requiere correccion', observaciones = '${comentario}'
+              WHERE numero_solicitud = '${id}';
+              ` : ''}
+
+              INSERT INTO revisiones (solicitud_id, usuario_revisor_id, area, resultado, comentarios)
+              SELECT solicitud_id, 6, 'Finanzas',
+                CASE WHEN '${estadoPago}' = 'Confirmado' THEN 'Aprobada'::resultado_revision_enum ELSE 'Rechazada'::resultado_revision_enum END,
+                '${comentario}'
+              FROM solicitudes_diploma WHERE numero_solicitud = '${id}';
+
+              INSERT INTO historial_estados (solicitud_id, usuario_id, estado_anterior, estado_nuevo, comentario)
+              SELECT solicitud_id, 6, estado::text,
+                CASE WHEN '${estadoPago}' = 'Rechazado' THEN 'Requiere correccion' ELSE estado::text END,
+                '[Finanzas] ' || '${comentario}'
+              FROM solicitudes_diploma WHERE numero_solicitud = '${id}';
+
+              INSERT INTO notificaciones (solicitud_id, usuario_id, mensaje, leida, canal)
+              SELECT s.solicitud_id, COALESCE(e.usuario_id, 1), '${esc(notifEstudiantePago)}', FALSE, 'Sistema'
+              FROM solicitudes_diploma s
+              JOIN estudiantes e ON s.estudiante_id = e.estudiante_id
+              WHERE s.numero_solicitud = '${id}';
+
+              ${estadoPago === 'Confirmado' ? `
+              INSERT INTO notificaciones (solicitud_id, usuario_id, mensaje, leida, canal)
+              SELECT s.solicitud_id, 5, 'Pago y Paz y Salvo confirmados por Finanzas para la solicitud ' || s.numero_solicitud || '. Lista para Revisión Final de Créditos.', FALSE, 'Sistema'
+              FROM solicitudes_diploma s
+              WHERE s.numero_solicitud = '${id}';
+              ` : ''}
+            `)
+            res.end(JSON.stringify({ ok: true, id, estadoPago, pazYSalvo }))
+            return
+          }
+
+          if (url === '/api/db/notificaciones' && req.method === 'GET') {
+            const fullUrl = new URL(req.url || '/', 'http://localhost')
+            const usuarioId = Number(fullUrl.searchParams.get('usuario_id') || 1)
+            const notifications = await runPgJsonQuery(`
+              SELECT
+                n.notificacion_id,
+                s.numero_solicitud,
+                n.mensaje,
+                n.leida,
+                n.canal::text AS canal,
+                to_char(n.fecha_envio, 'DD/MM/YYYY HH24:MI') AS fecha
+              FROM notificaciones n
+              JOIN solicitudes_diploma s ON n.solicitud_id = s.solicitud_id
+              WHERE n.usuario_id = ${usuarioId}
+              ORDER BY n.notificacion_id DESC
+              LIMIT 30
+            `)
+            res.end(JSON.stringify({ ok: true, notificaciones: notifications }))
+            return
+          }
+
+          if (url === '/api/db/notificaciones/leer' && req.method === 'POST') {
+            const body = await readBody()
+            const usuarioId = Number(body.usuario_id || 0)
+            const notificacionId = Number(body.notificacion_id || 0)
+            if (notificacionId) {
+              await runPgCommand(`UPDATE notificaciones SET leida = TRUE WHERE notificacion_id = ${notificacionId};`)
+            } else if (usuarioId) {
+              await runPgCommand(`UPDATE notificaciones SET leida = TRUE WHERE usuario_id = ${usuarioId};`)
+            }
+            res.end(JSON.stringify({ ok: true }))
+            return
+          }
+
+          if (url === '/api/db/usuarios' && req.method === 'GET') {
+            const roleHeader = String(req.headers['x-user-role'] || '')
+            if (roleHeader && roleHeader !== 'Administrador') {
+              res.statusCode = 403
+              res.end(JSON.stringify({ ok: false, error: 'Acceso denegado: solo el Administrador puede consultar usuarios.' }))
+              return
+            }
+            const usuarios = await runPgJsonQuery(`
+              SELECT
+                usuario_id,
+                COALESCE(cedula_login, '-') AS cedula,
+                nombre,
+                correo,
+                rol::text AS rol,
+                COALESCE(area_cargo, rol::text) AS area_cargo,
+                activo,
+                to_char(fecha_creacion, 'DD/MM/YYYY HH24:MI') AS fecha_creacion
+              FROM usuarios
+              ORDER BY usuario_id ASC
+            `)
+            res.end(JSON.stringify({ ok: true, usuarios }))
+            return
+          }
+
+          if (url === '/api/db/usuarios' && req.method === 'POST') {
+            const roleHeader = String(req.headers['x-user-role'] || '')
+            if (roleHeader && roleHeader !== 'Administrador') {
+              res.statusCode = 403
+              res.end(JSON.stringify({ ok: false, error: 'Acceso denegado: solo el Administrador puede crear usuarios.' }))
+              return
+            }
+            const body = await readBody()
+            const esc = (v: string) => String(v || '').trim().replace(/'/g, "''")
+            const cedula = esc(body.cedula)
+            const nombre = esc(body.nombre)
+            const correo = esc(body.correo)
+            const rol = esc(body.rol || 'Revisor')
+            const areaCargo = esc(body.area_cargo || (rol === 'Finanzas' ? 'Área Financiera' : rol === 'Administrador' ? 'Administrador DITIC' : rol === 'Revisor' ? 'Secretaría General' : 'Estudiante'))
+
+            if (!cedula || !nombre || !correo) {
+              res.statusCode = 400
+              res.end(JSON.stringify({ ok: false, error: 'Complete cédula, nombre y correo.' }))
+              return
+            }
+
+            await runPgCommand(`
+              INSERT INTO usuarios (cedula_login, nombre, correo, password_hash, rol, area_cargo, activo)
+              VALUES ('${cedula}', '${nombre}', '${correo}', '123456', '${rol}'::rol_usuario, '${areaCargo}', TRUE);
+            `)
+            res.end(JSON.stringify({ ok: true }))
+            return
+          }
+
+          if (url === '/api/db/usuarios/actualizar' && req.method === 'POST') {
+            const roleHeader = String(req.headers['x-user-role'] || '')
+            if (roleHeader && roleHeader !== 'Administrador') {
+              res.statusCode = 403
+              res.end(JSON.stringify({ ok: false, error: 'Acceso denegado: solo el Administrador puede modificar usuarios.' }))
+              return
+            }
+            const body = await readBody()
+            const esc = (v: string) => String(v || '').trim().replace(/'/g, "''")
+            const usuarioId = Number(body.usuario_id)
+            const rol = body.rol ? esc(body.rol) : null
+            const activo = typeof body.activo === 'boolean' ? body.activo : null
+
+            if (!usuarioId) {
+              res.statusCode = 400
+              res.end(JSON.stringify({ ok: false, error: 'usuario_id inválido' }))
+              return
+            }
+
+            const sets: string[] = []
+            if (rol) {
+              const areaCargo = rol === 'Finanzas' ? 'Área Financiera' : rol === 'Administrador' ? 'Administrador DITIC' : rol === 'Revisor' ? 'Secretaría General' : 'Estudiante'
+              sets.push(`rol = '${rol}'::rol_usuario`)
+              sets.push(`area_cargo = '${areaCargo}'`)
+            }
+            if (activo !== null) {
+              sets.push(`activo = ${activo}`)
+            }
+
+            if (sets.length > 0) {
+              await runPgCommand(`UPDATE usuarios SET ${sets.join(', ')} WHERE usuario_id = ${usuarioId};`)
+            }
+            res.end(JSON.stringify({ ok: true }))
+            return
+          }
+
+          if (url === '/api/db/auditoria' && req.method === 'GET') {
+            const roleHeader = String(req.headers['x-user-role'] || '')
+            if (roleHeader && roleHeader !== 'Administrador') {
+              res.statusCode = 403
+              res.end(JSON.stringify({ ok: false, error: 'Acceso denegado: solo el Administrador puede ver la bitácora.' }))
+              return
+            }
+            const logs = await runPgJsonQuery(`
+              SELECT
+                h.historial_id,
+                s.numero_solicitud,
+                COALESCE(u.nombre, 'Sistema') AS usuario,
+                COALESCE(u.rol::text, 'Sistema') AS rol,
+                COALESCE(h.estado_anterior, 'Inicio') AS estado_anterior,
+                h.estado_nuevo,
+                COALESCE(h.comentario, '') AS comentario,
+                to_char(h.fecha_cambio, 'DD/MM/YYYY HH24:MI') AS fecha
+              FROM historial_estados h
+              JOIN solicitudes_diploma s ON h.solicitud_id = s.solicitud_id
+              LEFT JOIN usuarios u ON h.usuario_id = u.usuario_id
+              ORDER BY h.historial_id DESC
+              LIMIT 50
+            `)
+            res.end(JSON.stringify({ ok: true, logs }))
             return
           }
 

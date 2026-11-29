@@ -5,10 +5,7 @@
  * =====================================================================
  */
 
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const execFileAsync = promisify(execFile);
+import { spawn } from 'node:child_process';
 
 export const DB_CONFIG = {
   postgres: {
@@ -34,17 +31,38 @@ export const DB_CONFIG = {
   },
 };
 
+function runPsqlStdin(sql: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      DB_CONFIG.postgres.psqlPath,
+      [DB_CONFIG.postgres.connectionString, '-v', 'ON_ERROR_STOP=1', '-t', '-A'],
+      {
+        env: { ...process.env, PGCLIENTENCODING: 'UTF8' },
+        windowsHide: true,
+      }
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (err) => reject(err));
+    child.on('close', (code) => {
+      if (code === 0) resolve(stdout.trim());
+      else reject(new Error(stderr.trim() || `psql exited with code ${code}`));
+    });
+    child.stdin.write(sql, 'utf8');
+    child.stdin.end();
+  });
+}
+
 /**
  * Ejecuta una consulta SQL en PostgreSQL 18 y devuelve el resultado parseado.
  */
 export async function queryPostgresJSON<T = any>(sqlQuery: string): Promise<T> {
-  const wrappedQuery = `SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (${sqlQuery}) t;`;
-  const { stdout } = await execFileAsync(
-    DB_CONFIG.postgres.psqlPath,
-    [DB_CONFIG.postgres.connectionString, '-t', '-A', '-c', wrappedQuery],
-    { encoding: 'utf8' }
-  );
-  const trimmed = stdout.trim();
+  const wrappedQuery = `SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (${sqlQuery}) t;\n`;
+  const trimmed = await runPsqlStdin(wrappedQuery);
   return trimmed ? JSON.parse(trimmed) : ([] as unknown as T);
 }
 
@@ -52,10 +70,5 @@ export async function queryPostgresJSON<T = any>(sqlQuery: string): Promise<T> {
  * Ejecuta una sentencia DML (INSERT / UPDATE / DELETE) en PostgreSQL 18.
  */
 export async function executePostgresCommand(sqlCommand: string): Promise<string> {
-  const { stdout } = await execFileAsync(
-    DB_CONFIG.postgres.psqlPath,
-    [DB_CONFIG.postgres.connectionString, '-t', '-A', '-c', sqlCommand],
-    { encoding: 'utf8' }
-  );
-  return stdout.trim();
+  return runPsqlStdin(`${sqlCommand}\n`);
 }
