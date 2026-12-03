@@ -456,6 +456,10 @@ function diploUtpPostgresApiPlugin(): Plugin {
           }
 
           if (url === '/api/db/solicitudes' && req.method === 'GET') {
+            const fullUrl = new URL(req.url || '/', 'http://localhost')
+            const cedulaFilter = (fullUrl.searchParams.get('cedula') || '').trim().replace(/'/g, "''")
+            const whereClause = cedulaFilter ? `WHERE e.cedula = '${cedulaFilter}'` : ''
+
             const rows = await runPgJsonQuery(`
               SELECT
                 s.solicitud_id,
@@ -478,6 +482,9 @@ function diploUtpPostgresApiPlugin(): Plugin {
                 COALESCE(e.direccion, 'Colón') AS direccion,
                 to_char(s.fecha_solicitud, 'DD/MM/YYYY') AS fecha,
                 COALESCE(s.observaciones, '') AS observaciones,
+                COALESCE(s.fecha_entrega, '') AS "fechaEntrega",
+                COALESCE(s.lugar_entrega, '') AS "lugarEntrega",
+                COALESCE(s.aprobado_por, '') AS "aprobadoPor",
                 COALESCE(e.indice_academico::text, '2.07') AS indice,
                 (COALESCE(e.creditos_aprobados, 132)::text || ' / ' || COALESCE(e.creditos_totales, 148)::text || ' créditos (' || COALESCE(e.ano_estudio, 4)::text || '.º año)') AS creditos,
                 ((COALESCE(e.horas_servicio_social, 60) + COALESCE(e.horas_voluntariado, 25))::text || ' horas (' || COALESCE(e.horas_servicio_social, 60)::text || ' h Servicio Social + ' || COALESCE(e.horas_voluntariado, 25)::text || ' h Voluntariado)') AS "horasSocial",
@@ -507,6 +514,7 @@ function diploUtpPostgresApiPlugin(): Plugin {
                 ORDER BY pago_id DESC
                 LIMIT 1
               ) p ON TRUE
+              ${whereClause}
               ORDER BY s.solicitud_id DESC
             `)
             res.end(JSON.stringify({ ok: true, solicitudes: rows }))
@@ -592,16 +600,25 @@ function diploUtpPostgresApiPlugin(): Plugin {
             const id = esc(body.id)
             const nuevoEstado = esc(body.estado || 'Aprobada')
             const comentario = esc(body.comentario || 'Validado por Secretaría General')
+            const fechaEntrega = esc(body.fechaEntrega || '')
+            const lugarEntrega = esc(body.lugarEntrega || '')
+            const aprobadoPor = esc(body.aprobadoPor || 'Secretaría General UTP')
+
             const notifEst =
               nuevoEstado === 'Aprobada'
-                ? `¡Aprobada! Su solicitud ${id} completó la Revisión Final en Secretaría General. Se emitió su Orden de Retiro de Diploma.`
+                ? `Su solicitud ${id} fue ACEPTADA por ${aprobadoPor}. Fecha de entrega: ${fechaEntrega || 'Por confirmar'}${lugarEntrega ? ` en ${lugarEntrega}` : ''}.${comentario ? ` Mensaje: ${comentario}` : ''}`
                 : nuevoEstado === 'Rechazada'
-                  ? `Su solicitud ${id} fue rechazada por Secretaría General. Observación: ${comentario}`
-                  : `Secretaría General solicitó una corrección en su solicitud ${id}. Detalle: ${comentario}`
+                  ? `Su solicitud ${id} fue rechazada por ${aprobadoPor}. Observación: ${comentario}`
+                  : `${aprobadoPor} solicitó una corrección en su solicitud ${id}. Detalle: ${comentario}`
 
             await runPgCommand(`
               UPDATE solicitudes_diploma
-              SET estado = '${nuevoEstado}', observaciones = '${comentario}'
+              SET
+                estado = '${nuevoEstado}',
+                observaciones = '${comentario}',
+                fecha_entrega = ${nuevoEstado === 'Aprobada' ? `'${fechaEntrega}'` : 'fecha_entrega'},
+                lugar_entrega = ${nuevoEstado === 'Aprobada' ? `'${lugarEntrega}'` : 'lugar_entrega'},
+                aprobado_por = ${nuevoEstado === 'Aprobada' ? `'${aprobadoPor}'` : 'aprobado_por'}
               WHERE numero_solicitud = '${id}';
 
               INSERT INTO revisiones (solicitud_id, usuario_revisor_id, area, resultado, comentarios)
@@ -613,7 +630,7 @@ function diploUtpPostgresApiPlugin(): Plugin {
               FROM solicitudes_diploma WHERE numero_solicitud = '${id}';
 
               INSERT INTO historial_estados (solicitud_id, usuario_id, estado_anterior, estado_nuevo, comentario)
-              SELECT solicitud_id, 5, 'En revision', '${nuevoEstado}', '${comentario}'
+              SELECT solicitud_id, 5, 'En revision', '${nuevoEstado}', '${comentario}${nuevoEstado === 'Aprobada' && fechaEntrega ? ` | Entrega: ${fechaEntrega}` : ''}'
               FROM solicitudes_diploma WHERE numero_solicitud = '${id}';
 
               INSERT INTO notificaciones (solicitud_id, usuario_id, mensaje, leida, canal)
@@ -622,7 +639,7 @@ function diploUtpPostgresApiPlugin(): Plugin {
               JOIN estudiantes e ON s.estudiante_id = e.estudiante_id
               WHERE s.numero_solicitud = '${id}';
             `)
-            res.end(JSON.stringify({ ok: true, id, estado: nuevoEstado }))
+            res.end(JSON.stringify({ ok: true, id, estado: nuevoEstado, fechaEntrega, lugarEntrega, aprobadoPor }))
             return
           }
 
@@ -663,7 +680,11 @@ function diploUtpPostgresApiPlugin(): Plugin {
               UPDATE solicitudes_diploma
               SET estado = 'Requiere correccion', observaciones = '${comentario}'
               WHERE numero_solicitud = '${id}';
-              ` : ''}
+              ` : `
+              UPDATE solicitudes_diploma
+              SET estado = CASE WHEN estado IN ('Pendiente', 'Requiere correccion') THEN 'En revision'::estado_solicitud_enum ELSE estado END
+              WHERE numero_solicitud = '${id}';
+              `}
 
               INSERT INTO revisiones (solicitud_id, usuario_revisor_id, area, resultado, comentarios)
               SELECT solicitud_id, 6, 'Finanzas',

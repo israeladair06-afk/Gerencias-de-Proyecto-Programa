@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import utpLogo from "./imports/utp-logo.png";
+import { openInstitutionalPdf } from "./services/pdfGenerator";
 
 type IconName =
   | "home"
@@ -240,6 +241,7 @@ const menuItems: MenuItemConfig[] = [
       "Carné Digital Estudiantil",
       "Listado de Precalificación",
       "Estado de Solicitud de Certificación de Constancia",
+      "Estado de Solicitud de Diploma",
     ],
   },
   {
@@ -556,10 +558,14 @@ function Sidebar({
 
 function StudentHome({
   student,
+  studentRequests,
   onGoToDiploma,
+  onGoToConsultStatus,
 }: {
   student: StudentProfileData;
+  studentRequests: ServiceRequest[];
   onGoToDiploma: () => void;
+  onGoToConsultStatus: () => void;
 }) {
   const dynamicDetails: [string, string][] = [
     ["Sede", student.sede.toUpperCase()],
@@ -576,6 +582,8 @@ function StudentHome({
   ];
 
   const totalHours = Number(student.horas_servicio_social) + Number(student.horas_voluntariado);
+  const latestApproved = studentRequests.find((r) => formatStatusLabel(r.estado).css === "confirmado");
+  const latestPending = !latestApproved ? studentRequests[0] : null;
 
   return (
     <>
@@ -587,6 +595,45 @@ function StudentHome({
         </div>
         <button aria-label="Cerrar aviso" type="button">×</button>
       </div>
+
+      {latestApproved && (
+        <div className="diploma-approved-notice" role="status">
+          <div className="diploma-notice-icon"><Icon name="check" size={18} /></div>
+          <div className="diploma-notice-body">
+            <strong>Solicitud de Diploma Aceptada — Orden de Retiro Emitida ({latestApproved.id})</strong>
+            <p>
+              Su solicitud de <b>{latestApproved.titulo}</b> fue aceptada por{" "}
+              <b>{latestApproved.aprobadoPor || "Secretaría General UTP"}</b>. La fecha de entrega es el{" "}
+              <b>{latestApproved.fechaEntrega || "Por confirmar"}</b>
+              {latestApproved.lugarEntrega ? ` en ${latestApproved.lugarEntrega}` : ""}.
+            </p>
+            {latestApproved.observaciones && (
+              <p style={{ marginTop: 4 }}>
+                <b>Mensaje de Secretaría General:</b> {latestApproved.observaciones}
+              </p>
+            )}
+          </div>
+          <button className="diploma-notice-btn" onClick={onGoToConsultStatus} type="button">
+            Ver detalle
+          </button>
+        </div>
+      )}
+
+      {!latestApproved && latestPending && (
+        <div className={`diploma-status-notice ${formatStatusLabel(latestPending.estado).css}`} role="status">
+          <Icon name={formatStatusLabel(latestPending.estado).css === "rechazado" ? "alert" : "clock"} size={18} />
+          <div className="diploma-notice-body">
+            <strong>Estado de Solicitud de Diploma ({latestPending.id}) — {formatStatusLabel(latestPending.estado).text}</strong>
+            <p>
+              Título: <b>{latestPending.titulo}</b>
+              {latestPending.observaciones ? ` • ${latestPending.observaciones}` : ""}
+            </p>
+          </div>
+          <button className="diploma-notice-btn" onClick={onGoToConsultStatus} type="button">
+            Consultar estado
+          </button>
+        </div>
+      )}
 
       <div className="schedule-banner">
         <div className="schedule-title">
@@ -649,6 +696,204 @@ function StudentHome({
       </div>
       <div className="preference"><Icon name="list" /> Preferencias de Matrícula</div>
     </>
+  );
+}
+
+function DiplomaStatusConsultView({
+  student,
+  requests,
+  onNewRequest,
+}: {
+  student: StudentProfileData;
+  requests: ServiceRequest[];
+  onNewRequest: () => void;
+}) {
+  const downloadOrder = (req: ServiceRequest) => {
+    const fechaEnt = req.fechaEntrega || "15/12/2026";
+    const lugarEnt = req.lugarEntrega || `Ventanilla de Secretaría Académica — Centro Regional de ${student.sede}`;
+    const aprobador = req.aprobadoPor || "Secretaría General UTP";
+
+    openInstitutionalPdf({
+      documentTitle: "Orden de Retiro de Diploma Universitario",
+      subtitle: "Secretaría General — Gestión de Títulos y Diplomas",
+      code: req.id,
+      issueDate: "29/11/2026",
+      statusText: "Aprobada — Lista para retiro",
+      statusTone: "approved",
+      introText:
+        "La Secretaría General de la Universidad Tecnológica de Panamá certifica que el estudiante abajo indicado ha cumplido satisfactoriamente con la Revisión Final de Créditos, Servicio Social Universitario, certificación de idioma inglés, Paz y Salvo institucional (SIPAF) y aranceles reglamentarios.",
+      fields: [
+        { label: "Estudiante", value: `${student.apellidos.toUpperCase()}, ${student.nombres.toUpperCase()}` },
+        { label: "Cédula de identidad", value: student.cedula },
+        { label: "Sede / Centro Regional", value: student.sede.toUpperCase() },
+        { label: "Facultad", value: student.facultad },
+        { label: "Carrera", value: student.carrera, fullWidth: true },
+        { label: "Título aprobado", value: req.titulo, fullWidth: true },
+        { label: "Nombre impreso en el diploma", value: req.nombreDiploma },
+        { label: "Aceptado por", value: aprobador },
+      ],
+      highlightBox: {
+        title: "Instrucciones y Fecha Programada de Entrega",
+        lines: [
+          `Fecha de entrega asignada: ${fechaEnt}`,
+          `Lugar / Ventanilla de retiro: ${lugarEnt}`,
+          ...(req.observaciones ? [`Mensaje de Secretaría General: ${req.observaciones}`] : []),
+          "Requisitos para retirar: Presentar cédula de identidad personal vigente y esta Orden de Retiro impresa o digital.",
+        ],
+      },
+      footerNote: "Orden oficial emitida por Secretaría General — Universidad Tecnológica de Panamá.",
+    });
+  };
+
+  return (
+    <section className="service-content">
+      <div className="service-section-heading">
+        <div>
+          <h2>Estado de Solicitud de Diploma</h2>
+          <p>Consulte el avance de sus solicitudes, la aprobación de Secretaría General y su fecha programada de entrega.</p>
+        </div>
+        <div className="service-heading-actions">
+          <span>{requests.length} {requests.length === 1 ? "solicitud" : "solicitudes"}</span>
+          <button className="primary-button" onClick={onNewRequest} type="button">
+            Nueva solicitud
+          </button>
+        </div>
+      </div>
+
+      <div className="requests-table-wrap">
+        <table className="requests-table">
+          <thead>
+            <tr>
+              <th>N.º Solicitud</th>
+              <th>Título solicitado</th>
+              <th>Pago (Finanzas)</th>
+              <th>Estado</th>
+              <th>Aceptado por</th>
+              <th>Fecha de entrega</th>
+              <th>Lugar de retiro / Observaciones</th>
+              <th>Orden</th>
+            </tr>
+          </thead>
+          <tbody>
+            {requests.map((req) => {
+              const st = formatStatusLabel(req.estado);
+              const pay = formatPaymentLabel(req.pagoEstado);
+              const isApproved = st.css === "confirmado";
+              return (
+                <tr key={req.id}>
+                  <td><strong>{req.id}</strong></td>
+                  <td>{req.titulo}</td>
+                  <td><span className={`table-status ${pay.css}`}>{pay.text}</span></td>
+                  <td><span className={`table-status ${st.css}`}>{st.text}</span></td>
+                  <td>{isApproved ? (req.aprobadoPor || "Secretaría General UTP") : "—"}</td>
+                  <td>
+                    {isApproved ? (
+                      <strong>{req.fechaEntrega || "15/12/2026"}</strong>
+                    ) : (
+                      "Pendiente"
+                    )}
+                  </td>
+                  <td>
+                    {isApproved ? (
+                      <div>
+                        <div>{req.lugarEntrega || `Secretaría Académica — Sede ${student.sede}`}</div>
+                        {req.observaciones && (
+                          <div style={{ color: "#1f6038", fontSize: 11, marginTop: 3 }}>
+                            <b>Mensaje:</b> {req.observaciones}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      req.observaciones || "En proceso de verificación"
+                    )}
+                  </td>
+                  <td>
+                    {isApproved ? (
+                      <button className="review-action-btn" onClick={() => downloadOrder(req)} type="button">
+                        Descargar PDF
+                      </button>
+                    ) : (
+                      <span style={{ color: "#8a949b", fontSize: 11 }}>En trámite</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+            {requests.length === 0 && (
+              <tr>
+                <td className="empty-results" colSpan={8}>
+                  Aún no tiene solicitudes de diploma registradas. Puede iniciar una desde el menú "Solicitud de título".
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function ConstanciaMatriculaView({ student }: { student: StudentProfileData }) {
+  const handleDownloadMatriculaPdf = () => {
+    openInstitutionalPdf({
+      documentTitle: "Constancia de Matrícula Oficial",
+      subtitle: "Vicerrectoría Académica — Dirección de Tecnología de la Información y Comunicaciones",
+      code: `MAT-II-2026-${student.matricula || student.cedula}`,
+      issueDate: "29/11/2026",
+      statusText: "Matriculado — Período II-2026",
+      statusTone: "info",
+      introText:
+        "Por medio de la presente se hace constar que el estudiante cuyos datos se detallan a continuación se encuentra debidamente matriculado y activo en la Universidad Tecnológica de Panamá para el Segundo Semestre del año académico 2026 (Período II-2026).",
+      fields: [
+        { label: "Estudiante", value: `${student.apellidos.toUpperCase()}, ${student.nombres.toUpperCase()}` },
+        { label: "Cédula de identidad", value: student.cedula },
+        { label: "Matrícula", value: student.matricula || "2023-03-2120" },
+        { label: "Sede / Centro Regional", value: student.sede.toUpperCase() },
+        { label: "Facultad", value: student.facultad, fullWidth: true },
+        { label: "Carrera", value: student.carrera },
+        { label: "Plan de estudio", value: student.plan_estudio },
+        { label: "Año de estudio", value: `${student.ano_estudio}.º Año` },
+        { label: "Turno", value: student.turno.toUpperCase() },
+        { label: "Índice académico", value: Number(student.indice_academico).toFixed(2) },
+        { label: "Horas de Servicio Social y Voluntariado", value: `${Number(student.horas_servicio_social) + Number(student.horas_voluntariado)} horas acumuladas` },
+        { label: "Correo institucional", value: student.correo, fullWidth: true },
+      ],
+      highlightBox: {
+        title: "Validez del Documento",
+        lines: [
+          "Estado de matrícula: ACTIVO y debidamente matriculado en el período II-2026.",
+          "Esta constancia puede ser utilizada para trámites académicos, bancarios y administrativos internos.",
+        ],
+      },
+      footerNote: "Constancia de Matrícula generada desde el Sitio de Estudiantes — Matrícula UTP.",
+    });
+  };
+
+  return (
+    <section className="service-content">
+      <div className="service-section-heading">
+        <div>
+          <h2>Constancia de Matrícula — Período II-2026</h2>
+          <p>Visualice sus datos de matrícula activa y descargue su constancia oficial en PDF con el sello institucional de la UTP.</p>
+        </div>
+        <div className="service-heading-actions">
+          <button className="primary-button" onClick={handleDownloadMatriculaPdf} type="button">
+            <Icon name="download" /> Descargar PDF con logo UTP
+          </button>
+        </div>
+      </div>
+
+      <div className="detail-form" style={{ padding: "22px 25px" }}>
+        <label>Estudiante<input readOnly value={`${student.apellidos.toUpperCase()}, ${student.nombres.toUpperCase()}`} /></label>
+        <label>Cédula<input readOnly value={student.cedula} /></label>
+        <label>Sede / Centro Regional<input readOnly value={student.sede.toUpperCase()} /></label>
+        <label>Período académico<input readOnly value="II SEMESTRE 2026 (ACTIVO)" /></label>
+        <label className="wide-field">Facultad<input readOnly value={student.facultad} /></label>
+        <label className="wide-field">Carrera y Plan<input readOnly value={`${student.carrera} — ${student.plan_estudio}`} /></label>
+        <label>Año de estudio y Turno<input readOnly value={`${student.ano_estudio}.º Año • ${student.turno.toUpperCase()}`} /></label>
+        <label>Índice académico<input readOnly value={Number(student.indice_academico).toFixed(2)} /></label>
+      </div>
+    </section>
   );
 }
 
@@ -871,30 +1116,34 @@ function TitleRequest({
       return;
     }
 
+    const estadoInicial = honorChapter ? "En revision" : "Pendiente";
+
     try {
-      const response = await fetch(
-        "https://diplo-utp-backend-production.up.railway.app/api/solicitudes",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            matricula: student.matricula,
-            cedula: student.cedula,
-            correo: student.correo,
-            nombreDiploma: diplomaName.trim(),
-            telefono: phone.trim(),
-            direccion: address.trim(),
-            titulo: degreeLabels[degree],
-            facultad: student.facultad,
-            carrera: student.carrera,
-            centro: student.sede,
-            correoSecundario: secondaryEmail.trim(),
-          }),
-        }
-      );
+      const response = await fetch("/api/db/solicitudes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cedula: student.cedula,
+          titulo: degreeLabels[degree],
+          nivel_academico: degree,
+          enfoque_solicitud: degree === "tecnico" ? "curricular" : "graduacion",
+          modalidad_graduacion: degree === "tecnico" ? "Culminación de plan técnico" : graduationOption,
+          recibo_pago: honorChapter ? "EXONERADO-HONOR" : paymentReceipt.trim(),
+          nombreDiploma: diplomaName.trim(),
+          estado: estadoInicial,
+          observaciones: honorChapter
+            ? "Exonerado por Capítulo de Honor. En espera de Revisión Final en Secretaría General."
+            : `Comprobante ${paymentReceipt.trim()} enviado a Área Financiera para validación de pago.`,
+        }),
+      });
 
       const data = await response.json();
-      if (data.ok && data.numero_solicitud) {
+      if (!response.ok || !data.ok) {
+        setValidationError(data.error || "No se pudo registrar la solicitud. Intente nuevamente.");
+        return;
+      }
+
+      if (data.numero_solicitud) {
         setRequestNumber(data.numero_solicitud);
         onNotify?.(
           honorChapter
@@ -903,60 +1152,71 @@ function TitleRequest({
           "success"
         );
       }
+      setView("status");
     } catch {
-      setValidationError(
-        "No se pudo conectar con el servidor. Intente nuevamente."
-      );
+      setValidationError("No se pudo conectar con la base de datos local. Verifique que el servidor esté encendido.");
     }
-
-
-     };
+  };
 
   const downloadCopy = () => {
-    const confirmed = allRequirementsComplete && degree === "tecnico";
-    const status = confirmed ? "CONFIRMADO - ORDEN DE RETIRO EMITIDA" : "EN REVISIÓN FINAL DE CRÉDITOS";
-    const copy = [
-      "UNIVERSIDAD TECNOLÓGICA DE PANAMÁ",
-      "SECRETARÍA GENERAL",
-      "CONSTANCIA DE SOLICITUD DE REVISIÓN FINAL Y DIPLOMA",
-      "",
-      `Número de solicitud: ${requestNumber}`,
-      "Fecha: 19/11/2026",
-      `Sede / Centro Regional: ${student.sede.toUpperCase()}`,
-      `Estudiante: ${student.apellidos.toUpperCase()}, ${student.nombres.toUpperCase()}`,
-      `Cédula: ${student.cedula}`,
-      `Facultad: ${student.facultad}`,
-      `Carrera: ${student.carrera}`,
-      `Título solicitado: ${degreeLabels[degree]}`,
-      `Nombre impreso en el diploma: ${diplomaName}`,
-      `Opción de trabajo de graduación: ${degree === "tecnico" ? "Salida intermedia curricular (III año completado)" : graduationOption}`,
-      `Arancel (Diploma B/.63.00 + Historial B/.10.00): ${honorChapter ? "Exonerado (Capítulo de Honor)" : `B/. 73.00 (${paymentReceipt})`}`,
-      `Estado del trámite: ${status}`,
-    ].join("\n");
-    const url = URL.createObjectURL(new Blob([copy], { type: "text/plain;charset=utf-8" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `constancia-revision-final-${requestNumber}.txt`;
-    anchor.click();
-    URL.revokeObjectURL(url);
+    openInstitutionalPdf({
+      documentTitle: "Constancia de Solicitud de Revisión Final y Diploma",
+      subtitle: "Secretaría General — Trámite de Título Universitario",
+      code: requestNumber,
+      issueDate: "29/11/2026",
+      statusText: honorChapter ? "En Revisión Final (Secretaría General)" : "Pendiente de Validación de Pago (Finanzas)",
+      statusTone: "pending",
+      introText:
+        "Se deja constancia del registro de la solicitud de Revisión Final de Créditos y confección de diploma universitario correspondiente al estudiante abajo identificado en el Sistema de Matrícula UTP.",
+      fields: [
+        { label: "Estudiante", value: `${student.apellidos.toUpperCase()}, ${student.nombres.toUpperCase()}` },
+        { label: "Cédula de identidad", value: student.cedula },
+        { label: "Sede / Centro Regional", value: student.sede.toUpperCase() },
+        { label: "Facultad", value: student.facultad },
+        { label: "Carrera", value: student.carrera, fullWidth: true },
+        { label: "Título solicitado", value: degreeLabels[degree], fullWidth: true },
+        { label: "Nombre impreso en el diploma", value: diplomaName },
+        {
+          label: "Opción de graduación",
+          value: degree === "tecnico" ? "Salida intermedia curricular (III año completado)" : graduationOption,
+        },
+        {
+          label: "Arancel (Diploma B/. 63.00 + Historial B/. 10.00)",
+          value: honorChapter ? "Exonerado (Capítulo de Honor Sigma Lambda)" : `B/. 73.00 — Recibo ${paymentReceipt}`,
+          fullWidth: true,
+        },
+      ],
+      highlightBox: {
+        title: "Próximo Paso del Trámite",
+        lines: honorChapter
+          ? [
+              "Su solicitud fue enviada directamente a Secretaría General para la Revisión Final de Créditos.",
+              "Cuando sea aceptada, recibirá una notificación con la fecha y lugar de entrega de su diploma.",
+            ]
+          : [
+              "1. Área Financiera validará su comprobante de pago y Paz y Salvo en SIPAF.",
+              "2. Luego Secretaría General completará la Revisión Final y le asignará la fecha de entrega de su diploma.",
+            ],
+      },
+      footerNote: "Constancia oficial generada por el módulo DIPLO-UTP — Universidad Tecnológica de Panamá.",
+    });
   };
 
   if (view === "status") {
-    const confirmed = allRequirementsComplete && degree === "tecnico";
     return (
       <section className="request-wrapper">
         <div className="status-card">
-          <div className={`status-icon ${confirmed ? "confirmed" : "pending"}`}>
-            <Icon name={confirmed ? "check" : "clock"} size={38} />
+          <div className="status-icon pending">
+            <Icon name="clock" size={38} />
           </div>
-          <span className={`status-badge ${confirmed ? "confirmed" : "pending"}`}>
-            {confirmed ? "Orden de retiro emitida" : "En revisión final de créditos"}
+          <span className="status-badge pending">
+            {honorChapter ? "En revisión — Secretaría General" : "Pendiente — Validación de pago"}
           </span>
-          <h2>{confirmed ? "Su título está listo para retiro" : "Solicitud de Revisión Final registrada"}</h2>
+          <h2>Solicitud de Diploma registrada</h2>
           <p className="status-description">
-            {confirmed
-              ? `La Secretaría Académica verificó que cumple con la totalidad de créditos y requisitos del nivel Técnico. Se ha emitido su Orden de Retiro de Diploma; puede retirarlo en la Secretaría Académica del Centro Regional de ${student.sede} presentando su cédula.`
-              : "Su expediente ha sido enviado a la bandeja de Secretaría General para la Revisión Final de Créditos. Una vez validados los documentos y el acta de graduación, recibirá la Orden de Retiro de Diploma."}
+            {honorChapter
+              ? "Su solicitud fue registrada con exoneración por Capítulo de Honor y enviada a Secretaría General. Una vez aprobada, recibirá el mensaje con la fecha y lugar para retirar su diploma."
+              : "Su solicitud fue registrada y enviada al Área Financiera para confirmar su pago y Paz y Salvo (SIPAF). Posteriormente, Secretaría General realizará la Revisión Final y le notificará la fecha de entrega."}
           </p>
 
           <div className="request-summary">
@@ -971,7 +1231,7 @@ function TitleRequest({
               Regresar al formulario
             </button>
             <button className="primary-button" onClick={downloadCopy} type="button">
-              <Icon name="download" /> Descargar constancia
+              <Icon name="download" /> Descargar constancia (PDF)
             </button>
           </div>
         </div>
@@ -1307,6 +1567,9 @@ type ServiceRequest = {
   docCedula?: string;
   docComprobante?: string;
   observaciones?: string;
+  fechaEntrega?: string;
+  lugarEntrega?: string;
+  aprobadoPor?: string;
 };
 
 type AdminUserRow = {
@@ -1910,6 +2173,8 @@ function SecretariaGeneralPortal({
     cedulaIdentidad: true,
   });
   const [reviewComment, setReviewComment] = useState("");
+  const [deliveryDate, setDeliveryDate] = useState("2026-12-15");
+  const [deliveryPlace, setDeliveryPlace] = useState("");
   const [toast, setToast] = useState<{ msg: string; type: "success" | "warning" | "error" } | null>(null);
   const [notifRefresh, setNotifRefresh] = useState(0);
 
@@ -1938,6 +2203,10 @@ function SecretariaGeneralPortal({
       cedulaIdentidad: true,
     });
     setReviewComment(enriched.observaciones || "");
+    setDeliveryDate("2026-12-15");
+    setDeliveryPlace(
+      enriched.lugarEntrega || `Ventanilla de Secretaría Académica — Centro Regional de ${enriched.centro}`
+    );
     setOpenRequest(enriched);
   };
 
@@ -1955,13 +2224,33 @@ function SecretariaGeneralPortal({
   const pendingCount = requests.filter((r) => formatStatusLabel(r.estado).css === "en-espera").length;
   const rejectedCount = requests.filter((r) => formatStatusLabel(r.estado).css === "rechazado").length;
 
+  const formatDateForDisplay = (isoDate: string) => {
+    if (!isoDate || !isoDate.includes("-")) return isoDate || "15/12/2026";
+    const [y, m, d] = isoDate.split("-");
+    return `${d}/${m}/${y}`;
+  };
+
   const updateRequestStatus = async (
     nuevoEstadoDb: "Aprobada" | "Rechazada" | "Requiere correccion",
     estadoUi: string,
     defaultMsg: string
   ) => {
     if (!openRequest) return;
+    if (nuevoEstadoDb === "Aprobada" && !deliveryDate.trim()) {
+      setToast({
+        msg: "Debe asignar una fecha de entrega del diploma antes de aprobar la solicitud.",
+        type: "warning",
+      });
+      return;
+    }
+
     const comentarioFinal = reviewComment.trim() || defaultMsg;
+    const fechaEntregaFmt = nuevoEstadoDb === "Aprobada" ? formatDateForDisplay(deliveryDate) : "";
+    const lugarEntregaFinal =
+      nuevoEstadoDb === "Aprobada"
+        ? deliveryPlace.trim() || `Ventanilla de Secretaría Académica — Centro Regional de ${openRequest.centro}`
+        : "";
+
     try {
       await fetch("/api/db/validar", {
         method: "POST",
@@ -1972,7 +2261,10 @@ function SecretariaGeneralPortal({
         body: JSON.stringify({
           id: openRequest.id,
           estado: nuevoEstadoDb,
-          comentario: `${comentarioFinal} (Secretaría General)`,
+          comentario: comentarioFinal,
+          fechaEntrega: fechaEntregaFmt,
+          lugarEntrega: lugarEntregaFinal,
+          aprobadoPor: reviewer.nombre,
         }),
       });
     } catch {
@@ -1981,7 +2273,10 @@ function SecretariaGeneralPortal({
     const updated: ServiceRequest = {
       ...openRequest,
       estado: estadoUi,
-      observaciones: `${comentarioFinal} (Secretaría General)`,
+      observaciones: comentarioFinal,
+      fechaEntrega: nuevoEstadoDb === "Aprobada" ? fechaEntregaFmt : openRequest.fechaEntrega,
+      lugarEntrega: nuevoEstadoDb === "Aprobada" ? lugarEntregaFinal : openRequest.lugarEntrega,
+      aprobadoPor: nuevoEstadoDb === "Aprobada" ? reviewer.nombre : openRequest.aprobadoPor,
     };
     setRequests((current) => current.map((request) => (request.id === updated.id ? updated : request)));
     setOpenRequest(null);
@@ -1989,10 +2284,10 @@ function SecretariaGeneralPortal({
     setToast({
       msg:
         nuevoEstadoDb === "Aprobada"
-          ? `Orden de Retiro emitida para ${updated.nombre} ${updated.apellido} (${updated.id}). Se notificó al estudiante.`
+          ? `Solicitud ${updated.id} aceptada por ${reviewer.nombre}. Fecha de entrega: ${fechaEntregaFmt}. Mensaje enviado al estudiante.`
           : nuevoEstadoDb === "Requiere correccion"
-            ? `Solicitud ${updated.id} devuelta para corrección. Se notificó al estudiante.`
-            : `Solicitud ${updated.id} rechazada. Se notificó al estudiante.`,
+            ? `Solicitud ${updated.id} devuelta para corrección. Mensaje enviado al estudiante.`
+            : `Solicitud ${updated.id} rechazada. Mensaje enviado al estudiante.`,
       type: nuevoEstadoDb === "Aprobada" ? "success" : nuevoEstadoDb === "Requiere correccion" ? "warning" : "error",
     });
   };
@@ -2283,7 +2578,28 @@ function SecretariaGeneralPortal({
                 ))}
               </div>
 
-              <div className="detail-section-title">4. Dictamen y observaciones de Secretaría General</div>
+              <div className="detail-section-title">4. Programación de entrega y dictamen de Secretaría General</div>
+              <div className="delivery-schedule-grid">
+                <label htmlFor="delivery-date-input">
+                  Fecha de entrega del diploma
+                  <input
+                    id="delivery-date-input"
+                    onChange={(e) => setDeliveryDate(e.target.value)}
+                    type="date"
+                    value={deliveryDate}
+                  />
+                </label>
+                <label htmlFor="delivery-place-input">
+                  Lugar / Ventanilla de retiro
+                  <input
+                    id="delivery-place-input"
+                    onChange={(e) => setDeliveryPlace(e.target.value)}
+                    placeholder="Ej. Ventanilla de Secretaría Académica — Sede Colón"
+                    type="text"
+                    value={deliveryPlace}
+                  />
+                </label>
+              </div>
               <div className="reviewer-notes-box">
                 <textarea
                   onChange={(e) => setReviewComment(e.target.value)}
@@ -3049,6 +3365,26 @@ export default function App() {
   const [studentToast, setStudentToast] = useState<{ msg: string; type: "success" | "warning" | "error" } | null>(null);
   const [studentNotifRefresh, setStudentNotifRefresh] = useState(0);
   const [studentUnreadCount, setStudentUnreadCount] = useState(0);
+  const [studentRequests, setStudentRequests] = useState<ServiceRequest[]>([]);
+
+  const loadStudentRequests = async (cedula: string) => {
+    try {
+      const res = await fetch(`/api/db/solicitudes?cedula=${encodeURIComponent(cedula)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.ok && Array.isArray(data.solicitudes)) {
+        setStudentRequests(data.solicitudes.map(enrichRequestDefaults));
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (portal === "student" && activeStudent?.cedula) {
+      loadStudentRequests(activeStudent.cedula);
+    }
+  }, [portal, activeStudent?.cedula, studentNotifRefresh]);
 
   const loadProfilesFromDb = async () => {
     try {
@@ -3224,9 +3560,19 @@ export default function App() {
         </div>
         {selected === "Inicio" ? (
           <StudentHome
+            onGoToConsultStatus={() => handleSelectMenu("Estado de Solicitud de Diploma", "Consultas")}
             onGoToDiploma={() => handleSelectMenu("Solicitud de título", "Solicitud de título")}
             student={activeStudent}
+            studentRequests={studentRequests}
           />
+        ) : selected === "Estado de Solicitud de Diploma" ? (
+          <DiplomaStatusConsultView
+            onNewRequest={() => handleSelectMenu("Solicitud de título", "Solicitud de título")}
+            requests={studentRequests}
+            student={activeStudent}
+          />
+        ) : selected === "Constancia de Matrícula" ? (
+          <ConstanciaMatriculaView student={activeStudent} />
         ) : isMatriculaView ? (
           <MatriculaInactiveView />
         ) : isDiplomaView ? (
